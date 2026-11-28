@@ -705,7 +705,7 @@ fn a_dot_starting_a_line_starts_a_statement() {
 /// vJASS: a static method's local `this` set, with `set` left out too.
 #[test]
 fn a_static_method_s_this_is_set() {
-    let src = "struct S\n    static method u takes nothing returns nothing\n        local thistype this\n        set this = 1\n        this = 2\n    endmethod\nendstruct\n";
+    let src = "struct S\n    static method u takes nothing returns nothing\n        local thistype this\n        set this = 1\n        this = 2\n    endmethod\n    static method v takes nothing returns nothing\n        thistype this\n        thistype other = this\n        thistype.x = 1\n    endmethod\nendstruct\n";
     crate::parse_with(src, crate::Dialect::VJass).unwrap_or_else(|e| panic!("{e:?}"));
 }
 

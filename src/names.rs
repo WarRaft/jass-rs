@@ -151,6 +151,12 @@ impl Declarations {
         for item in items {
             match item {
                 TopLevel::Function(f) => {
+                    // A private function of a library or scope is its own:
+                    // no overload of one of the same name elsewhere.
+                    if !scope.is_empty() && f.sig.modifiers.access == Access::Private {
+                        self.functions.entry(f.sig.name.clone()).or_insert_with(|| Signature { params: f.sig.params.iter().map(|p| p.type_name.clone()).collect(), returns: f.sig.returns.clone(), native: false, constant: f.sig.is_constant });
+                        continue;
+                    }
                     self.add_sig(&f.sig, false);
                     for n in public(&f.sig.name, &f.sig.modifiers) {
                         self.add_sig(&FunctionSig { name: n, ..f.sig.clone() }, false);

@@ -642,3 +642,15 @@ function Use takes nothing returns nothing\n    call Log(1)\n    call Native(2)\
     }
     assert_eq!(calls, ["Log__string", "I2S", "Log__integer", "Native"]);
 }
+
+/// vJASS: a private function of a scope is its scope's; two of a name in
+/// two scopes are no overloads of each other.
+#[test]
+fn private_functions_of_scopes_are_no_overloads() {
+    let src = "scope A\n    private function F takes integer i returns nothing\n    endfunction\n    function UseA takes nothing returns nothing\n        call F(1)\n    endfunction\nendscope\nscope B\n    private function F takes real r returns nothing\n    endfunction\n    function UseB takes nothing returns nothing\n        call F(1.5)\n    endfunction\nendscope\n";
+    let program = crate::parse_with(src, crate::Dialect::VJass).unwrap();
+    let found: Vec<String> = check(&program, &[]).into_iter().map(|d| d.message).collect();
+    assert!(found.iter().all(|m| !m.contains("could be")), "{found:?}");
+    let decls = Declarations::of(&program);
+    assert!(decls.overloads.get("F").is_none_or(|v| v.len() < 2));
+}

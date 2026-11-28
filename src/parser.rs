@@ -703,6 +703,11 @@ impl Parser {
             TokenKind::Keyword(Kw::Return) => self.return_stmt(),
             TokenKind::Keyword(Kw::Debug) => self.debug_stmt(),
             TokenKind::Keyword(Kw::Static) if matches!(self.ts.nth_kind(1), TokenKind::Keyword(Kw::If)) => self.static_if(),
+            // `thistype this`, `thistype array a`: a local, `local` left out.
+            TokenKind::Keyword(Kw::ThisType) if matches!(self.ts.nth_kind(1), TokenKind::Ident(_) | TokenKind::Keyword(Kw::This | Kw::Array)) => {
+                let line = self.peek().line;
+                self.local_decl(line, false)
+            }
             // vJASS: `this.x = 1`, `.x = 1`, `a.b()`: `set` or `call` left out.
             TokenKind::Keyword(Kw::This | Kw::ThisType | Kw::Super) | TokenKind::Punct(Punct::Dot) => {
                 let line = self.peek().line;
