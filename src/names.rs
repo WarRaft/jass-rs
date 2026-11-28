@@ -151,10 +151,15 @@ impl Declarations {
         for item in items {
             match item {
                 TopLevel::Function(f) => {
-                    // A private function of a library or scope is its own:
+                    // A private or public function of a library or scope is
+                    // its own (a public one's name `Scope_name` outside it):
                     // no overload of one of the same name elsewhere.
-                    if !scope.is_empty() && f.sig.modifiers.access == Access::Private {
-                        self.functions.entry(f.sig.name.clone()).or_insert_with(|| Signature { params: f.sig.params.iter().map(|p| p.type_name.clone()).collect(), returns: f.sig.returns.clone(), native: false, constant: f.sig.is_constant });
+                    if !scope.is_empty() && matches!(f.sig.modifiers.access, Access::Private | Access::Public) {
+                        let s = Signature { params: f.sig.params.iter().map(|p| p.type_name.clone()).collect(), returns: f.sig.returns.clone(), native: false, constant: f.sig.is_constant };
+                        self.functions.entry(f.sig.name.clone()).or_insert_with(|| s.clone());
+                        for n in public(&f.sig.name, &f.sig.modifiers) {
+                            self.add_sig(&FunctionSig { name: n, ..f.sig.clone() }, false);
+                        }
                         continue;
                     }
                     self.add_sig(&f.sig, false);
@@ -609,7 +614,20 @@ fn rename_items(items: &mut [TopLevel], overloaded: &HashSet<String>, calls: &Ca
                 }
                 rename_stmts(&mut f.body, overloaded, calls);
             }
-            TopLevel::Library(l) => rename_items(&mut l.items, overloaded, calls),
+            // A library's or scope's private function is its own, no
+            // overload: it, and what's named so in it, keep the name.
+            TopLevel::Library(l) => {
+                let own: HashSet<String> = l.items.iter().filter_map(|i| match i {
+                    TopLevel::Function(f) if matches!(f.sig.modifiers.access, Access::Private | Access::Public) => Some(f.sig.name.clone()),
+                    _ => None,
+                }).collect();
+                if own.iter().any(|n| overloaded.contains(n)) {
+                    let inner: HashSet<String> = overloaded.difference(&own).cloned().collect();
+                    rename_items(&mut l.items, &inner, calls);
+                } else {
+                    rename_items(&mut l.items, overloaded, calls);
+                }
+            }
             TopLevel::StaticIf { branches, else_branch, .. } => {
                 for (_, b) in branches {
                     rename_items(b, overloaded, calls);

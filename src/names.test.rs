@@ -654,3 +654,17 @@ fn private_functions_of_scopes_are_no_overloads() {
     let decls = Declarations::of(&program);
     assert!(decls.overloads.get("F").is_none_or(|v| v.len() < 2));
 }
+
+/// Overloads named apart: a scope's private function of their name keeps
+/// it, and what's named so in the scope.
+#[test]
+fn a_scope_s_private_function_keeps_its_name() {
+    let src = "function Start takes integer i returns nothing\nendfunction\nfunction Start takes real r returns nothing\nendfunction\nscope A\n    private function Start takes nothing returns nothing\n    endfunction\n    function UseA takes nothing returns nothing\n        call Start()\n    endfunction\nendscope\n";
+    let mut program = crate::parse_with(src, crate::Dialect::VJass).unwrap();
+    rename_overloads(&mut program, &[]);
+    let TopLevel::Library(l) = &program.items[2] else { panic!() };
+    let TopLevel::Function(f) = &l.items[0] else { panic!() };
+    assert_eq!(f.sig.name, "Start");
+    let TopLevel::Function(u) = &l.items[1] else { panic!() };
+    assert!(matches!(&u.body[0], Stmt::Call { name, .. } if name == "Start"), "{:?}", u.body);
+}
