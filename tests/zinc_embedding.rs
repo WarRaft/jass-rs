@@ -33,15 +33,18 @@ fn control_passes_to_zinc_and_back() {
 
 #[test]
 fn the_file_header_selects_the_dialect() {
-    assert_eq!(Dialect::detect(SRC), Dialect::VJass); // `// @dialect vjass`
-    assert_eq!(Dialect::detect("globals\nendglobals"), Dialect::Jass); // default
-    assert_eq!(Dialect::detect("// @dialect klingon\n"), Dialect::Jass); // unknown
-    assert_eq!(Dialect::detect("// @dialect VJASS\n"), Dialect::VJass);
+    // vJASS by default; a header's settings change it.
+    assert_eq!(Dialect::detect(SRC), Dialect::VJass);
+    assert_eq!(Dialect::detect("globals\nendglobals"), Dialect::VJass);
+    assert_eq!(Dialect::detect("// @vjass.enable=0\n"), Dialect::Jass);
+    assert_eq!(Dialect::detect("// @jass.strict=1\n"), Dialect::Strict);
+    // The old header is a comment now.
+    assert_eq!(Dialect::detect("// @dialect jass\n"), Dialect::VJass);
     assert!(parse_file(SRC).is_ok());
-    // Without the header, the same code is plain JASS and the Zinc block
+    // With vJASS off, the same code is plain JASS and the Zinc block
     // doesn't parse.
-    let body = SRC.strip_prefix("// @dialect vjass\n").unwrap();
-    assert!(parse_file(body).is_err());
+    let body = format!("// @vjass.enable=0\n{SRC}");
+    assert!(parse_file(&body).is_err());
 }
 
 #[test]

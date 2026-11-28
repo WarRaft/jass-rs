@@ -30,8 +30,9 @@ pub fn parse(src: &str) -> Result<Program, ParseError> {
     Parser::parse_str_with(src, Dialect::Strict)
 }
 
-/// Parses source in the dialect its header declares (`// @dialect vjass`),
-/// extended JASS by default. This is what tools should use for real files.
+/// Parses source in the dialect its header's settings give
+/// ([`Dialect::detect`]: `// @vjass.enable=0`, `// @jass.strict=1`), vJASS
+/// by default. For a file read without its project.
 pub fn parse_file(src: &str) -> Result<Program, ParseError> {
     Parser::parse_str_with(src, Dialect::detect(src))
 }

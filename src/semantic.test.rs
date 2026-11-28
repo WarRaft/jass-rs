@@ -174,7 +174,7 @@ fn half_typed_code_is_still_indexed() {
 #[test]
 fn embedded_zinc_is_indexed_with_its_own_scopes() {
     let src = "\
-// @dialect vjass
+// vJASS
 function A takes integer x returns nothing
 endfunction
 //! zinc
@@ -256,7 +256,7 @@ fn a_local_without_local() {
 /// vJASS's names: libraries and scopes, their private names, structs and
 /// their members, `this.` left out in a method, modules implemented.
 const VJASS: &str = "\
-// @dialect vjass
+// vJASS
 library Fonts initializer Init requires Table, optional Ascii
     globals
         private integer count = 0

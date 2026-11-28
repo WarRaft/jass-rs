@@ -168,9 +168,10 @@ pub const VJASS_SPEC: LexSpec = LexSpec {
 
 /// Which JASS dialect to read; it picks the [`LexSpec`].
 ///
-/// Chosen **per file**, so one project can mix plain JASS, vJASS (with
-/// embedded Zinc), and later other dialects. A file is (extended) JASS
-/// unless its header says otherwise (see [`Dialect::detect`]).
+/// Chosen **per file** by its settings ([`Dialect::of`]: its project's
+/// language sections, its header over them), so one project can mix
+/// plain JASS, vJASS (with embedded Zinc) and strict JASS. vJASS by
+/// default ([`Dialect::detect`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Dialect {
     /// Extended JASS, the default: plain JASS (`//! zinc` is just a
@@ -187,23 +188,33 @@ pub enum Dialect {
 }
 
 impl Dialect {
-    /// The header key: `// @dialect <name>`.
-    pub const DIRECTIVE: &'static str = "dialect";
-
-    /// The dialect a file declares in its header (`// @dialect vjass`; see
-    /// [`parser_rs::directive`]). Plain JASS if there's no declaration or
-    /// the name is unknown: the base language is the default, and a file
-    /// opts *into* extensions.
-    pub fn detect(src: &str) -> Dialect {
-        Dialect::declared(src).unwrap_or_default()
+    /// The dialect of a JASS file with `settings` (its project's, its
+    /// header's over them: `parser_rs::settings`): strict JASS when
+    /// `jass.strict=1`, else vJASS when it's on (the default), else
+    /// extended JASS; `None` when JASS is off (`jass.enable=0`: the file
+    /// isn't read).
+    pub fn of(settings: &parser_rs::settings::Settings) -> Option<Dialect> {
+        if !settings.jass {
+            return None;
+        }
+        Some(if settings.strict {
+            Dialect::Strict
+        } else if settings.vjass_on() {
+            Dialect::VJass
+        } else {
+            Dialect::Jass
+        })
     }
 
-    /// The dialect a file's header declares, if it names a known one.
-    /// `None` lets the caller choose the fallback, such as the project
-    /// default from `wc3.bni` in the editor.
-    pub fn declared(src: &str) -> Option<Dialect> {
-        parser_rs::header_directive(src, SPEC.line_comment, Dialect::DIRECTIVE)
-            .and_then(Dialect::from_name)
+    /// The dialect of `src` alone: the defaults, its header over them
+    /// (`// @vjass.enable=0`, `// @jass.strict=1`), vJASS without one. A
+    /// file whose header turns JASS off is read as JASS all the same: who
+    /// calls this has a JASS file to read.
+    pub fn detect(src: &str) -> Dialect {
+        let mut settings = parser_rs::settings::Settings::default();
+        settings.apply(&parser_rs::settings::header(src, SPEC.line_comment));
+        settings.jass = true;
+        Dialect::of(&settings).expect("JASS on")
     }
 
     /// The dialect named `name` (case-insensitive): `jass`, `strict` or

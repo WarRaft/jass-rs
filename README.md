@@ -268,8 +268,8 @@ endfunction
 ### vJASS
 
 vJASS (JassHelper) is a preprocessor superset of JASS, compiled down to
-plain JASS. A file is vJASS when its header says so (`// @dialect vjass`,
-see [Dialects](#dialects-and-embedded-zinc)). On top of JASS it has `/* */`
+plain JASS. A file is vJASS unless its settings turn it off
+(`// @vjass.enable=0`, see [Dialects](#dialects-and-embedded-zinc)). On top of JASS it has `/* */`
 comments, `//! zinc` blocks ([Zinc](../zinc-rs)), `.` and:
 
 ```jass
@@ -355,11 +355,10 @@ function or `S.m`): `TopLevel::Hook`.
 
 ## Strict and extended JASS
 
-**Planned:** `Dialect` chosen by the language sections of `wc3.bni` and
-a file's header (`[jass] strict`, `[vjass] enable`, `// @vjass.enable=0`)
-in place of `[jass] dialect=` and `// @dialect`, which go away (no
-compatibility kept at version 0); cJass's features as switches over any
-dialect: see the [`wc3-rs` README](../wc3-rs/README.md#languages).
+`Dialect` is chosen by the language sections of `wc3.bni` and a file's
+header (`[jass] strict`, `[vjass] enable`, `// @vjass.enable=0`); cJass's
+features (planned) are switches over any dialect: see the
+[`wc3-rs` README](../wc3-rs/README.md#languages).
 
 Two tasks need two readings. A map that's built must run, so what the
 game would reject has to be found in it; and the sources a map is built
@@ -373,13 +372,13 @@ Every lint rule has its own name (`implicit-keyword`, ...; see the
 reading the game's form the group **`strict`**: each finds what this
 toolchain reads and the game doesn't.
 
-- **Strict** (`Dialect::Strict`, `// @dialect strict`,
-  `[jass] dialect=strict`, `jass_rs::parse`): exactly what the game
+- **Strict** (`Dialect::Strict`, `// @jass.strict=1`,
+  `[jass] strict=1`, `jass_rs::parse`): exactly what the game
   reads, nothing more, for checking compiled code: the `war3map.j` a
   build made (the build checks it so), a map's `war3map.j` and
   `Scripts\war3map.j` (an earlier build's), its `.ai` and `.pld`, the
   game's scripts. By its path, such a file is strict whatever its
-  header says: the game knows no `// @dialect`, a comment to it. What the game would reject is an error: the parser's,
+  settings say: the game knows no header, a comment to it. What the game would reject is an error: the parser's,
   or a rule's of the group `strict`, whatever the project's `[lint]`
   says (`x = 1` without `set` parses, and is an error of
   `implicit-keyword`).
@@ -396,7 +395,7 @@ toolchain reads and the game doesn't.
   and not part of it. The CLI's `--strict` and `wc3-mcp`'s `code_check`
   (`strict`) are it. Order matters: the game knows a function only from
   its declaration down (`call-before-declaration`).
-- **Extended** (`Dialect::Jass`, the default): strict JASS and what no
+- **Extended** (`Dialect::Jass`, `vjass.enable=0`): strict JASS and what no
   strict program can mean otherwise. The rule: **no strict JASS can be
   written that extended JASS breaks or reads another way.** Each program
   the game reads, extended JASS reads the same; an addition only gives
@@ -670,27 +669,26 @@ Not built yet; the modules are shaped for them (see the
 
 ## Dialects and embedded Zinc
 
-Each file declares its dialect in its header, so a project can mix plain
-JASS, vJASS and (later) other dialects:
+A file's dialect comes from its **settings**: its project's language
+sections in `wc3.bni`, its header's `@section.key=value` over them
+(`parser_rs::settings`; the [`wc3-rs` README](../wc3-rs/README.md#languages)),
+so a project can mix plain JASS, vJASS and strict JASS:
 
-| header                       | dialect                                                         |
-|------------------------------|-----------------------------------------------------------------|
-| *(none)*, or an unknown name | **extended JASS** (the default; `library` is a name, `//! zinc` a comment) |
-| `// @dialect vjass`          | **vJASS**: extended JASS, vJASS keywords, `/* */` comments, embedded Zinc |
-| `// @dialect jass`           | extended JASS, stated explicitly                                |
-| `// @dialect strict`         | **strict JASS**: exactly the game's (compiled code)             |
+| settings                       | dialect                                                         |
+|--------------------------------|-----------------------------------------------------------------|
+| *(none)*                       | **vJASS** (the default: vJASS is the standard): extended JASS, vJASS keywords, `/* */` comments, embedded Zinc |
+| `vjass.enable=0`               | **extended JASS**: `library` is a name, `//! zinc` a comment    |
+| `jass.strict=1`                | **strict JASS**: exactly the game's (compiled code)             |
+| `jass.enable=0`                | not read (`Dialect::of` is `None`)                              |
 
-Only the header (leading blank and comment lines) is read. The name is
-case-insensitive. A Chinese JASS dialect is planned as another
-`Dialect` with its own options.
+In a header: `// @vjass.enable=0`, `// @jass.strict=1`. Only the header
+(leading blank and comment lines) is read; `// @dialect` is a comment
+like any other. A Chinese JASS dialect is planned as another `Dialect`
+with its own options.
 
-- **Projects.** In the editor, a file without a header gets its
-  project's default dialect instead: `[jass] dialect=vjass` in
-  `wc3.bni` (see the [`wc3-rs` README](../wc3-rs/README.md#projects)).
-  A header always wins over the project.
-- **API.** `jass_rs::parse_file(src)` honours the header (`Dialect::detect`);
-  `Dialect::declared(src)` is the header alone, `None` when it names no
-  known dialect.
+- **API.** `Dialect::of(&settings)` is a file's dialect;
+  `Dialect::detect(src)` is the defaults and `src`'s header alone, and
+  `jass_rs::parse_file(src)` reads it so (a file without its project).
   `jass_rs::parse(src)` is always strict JASS (for the game's scripts
   and a build's output), and
   `jass_rs::parse_with(src, dialect)` forces a dialect.
@@ -698,7 +696,6 @@ case-insensitive. A Chinese JASS dialect is planned as another
   (`VJASS_KEYWORDS`), `/* */` comments, and **embedded Zinc**.
 
 ```jass
-// @dialect vjass
 globals
     integer gCount = 0
 endglobals
@@ -755,7 +752,7 @@ cargo run -- file.j            # lint
 cargo run -- --ast file.j      # indented AST tree
 cargo run -- --dot file.j      # Graphviz DOT
 cargo run -- --html file.j > file.ast.html && open file.ast.html
-cargo run -- --vjass file.j    # force vJASS (default: the file's `// @dialect` header)
+cargo run -- --vjass file.j    # force vJASS (default: the file's header settings, vJASS without)
 cargo run -- --jass file.j     # force plain JASS
 # strict JASS: the files as one script, glued in this order; names over --with's
 cargo run -- --strict --with common.j --with Blizzard.j head.j lib.j main.j

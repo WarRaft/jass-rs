@@ -20,7 +20,7 @@ fn usage() {
     eprintln!("  --html     print a self-contained AST viewer page (source + tree)");
     eprintln!("  --jass     force plain JASS");
     eprintln!("  --vjass    force vJASS (embedded `//! zinc` blocks)");
-    eprintln!("             (default: the file's `// @dialect` header, else plain JASS)");
+    eprintln!("             (default: the file's header settings, `// @vjass.enable=0`, else vJASS)");
     eprintln!("  --strict   check the files as the game reads a map's script: one file,");
     eprintln!("             glued in the order given (a builder of one's own), strict JASS;");
     eprintln!("             a function called above its declaration, and the rest of");
