@@ -417,7 +417,7 @@ Extended JASS's additions (vJASS has them too, being built on it):
 | `a \|\| b`          | `a or b`              | so `a && b \|\| c` is `a and (b or c)`              |
 | `set x += v`      | `set x = x + (v)`     | arrays and vJASS members too; without `set`, as `x = v` is (`implicit-keyword`) |
 | `set x -= v`      | `set x = x - (v)`     | an index (`a[f()] -= 1`) is read twice, as Zinc's |
-| functions of a name with other parameters (overloads) | each its own name, `F__integer`, `F__string`; each call the overload it calls | as AngelScript's: the one the arguments fit at the least cost (a step up the types extended, an integer into a real, `null`), two as cheap `ambiguous-call`, the return type choosing nothing; `main`, `config` and the game's natives never renamed; `names::resolve_calls`, `names::rename_overloads`; in the editor, definition and hover of a call go to its overload |
+| functions of a name with other parameters (overloads) | each its own name, `F__integer`, `F__string`; each call the overload it calls | as AngelScript's: the one the arguments fit at the least cost (a step up the types extended, an integer into a real, `null`), two as cheap `ambiguous-call`, the return type choosing nothing; `main`, `config` and the game's natives never renamed; `names::resolve_calls`, `names::rename_overloads`; in the editor, definition and hover of a call go to its overload, in a file read through cJass or textmacros too |
 
 **Line breaks.** In strict JASS a line break ends a declaration or a
 statement: each is one line (`if cond then`, `else`, `endif` too), and
