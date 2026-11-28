@@ -67,7 +67,12 @@ pub struct Global {
 /// What a program (or several) declares at the top level.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Declarations {
+    /// Each function's first declaration.
     pub functions: HashMap<String, Signature>,
+    /// Extended JASS: every function of a name, its overloads (one of a
+    /// name: itself), in the order declared, none twice with the same
+    /// parameters.
+    pub overloads: HashMap<String, Vec<Signature>>,
     pub globals: HashMap<String, Global>,
     /// Each type and the one it extends.
     pub types: HashMap<String, String>,
@@ -204,6 +209,11 @@ impl Declarations {
 
     fn add_sig(&mut self, sig: &FunctionSig, native: bool) {
         let s = Signature { params: sig.params.iter().map(|p| p.type_name.clone()).collect(), returns: sig.returns.clone(), native, constant: sig.is_constant };
+        // An overload: one of the same name, other parameters.
+        let all = self.overloads.entry(sig.name.clone()).or_default();
+        if !all.iter().any(|o| o.params == s.params) {
+            all.push(s.clone());
+        }
         // The first one: another of the same name is a duplicate (lint),
         // or a `main` the build merges, which takes nothing as well.
         self.functions.entry(sig.name.clone()).or_insert(s);
@@ -223,6 +233,14 @@ impl Declarations {
     pub fn extend(&mut self, other: &Declarations) {
         for (k, v) in &other.functions {
             self.functions.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        for (k, v) in &other.overloads {
+            let all = self.overloads.entry(k.clone()).or_default();
+            for s in v {
+                if !all.iter().any(|o| o.params == s.params) {
+                    all.push(s.clone());
+                }
+            }
         }
         for (k, v) in &other.globals {
             self.globals.entry(k.clone()).or_insert_with(|| v.clone());
@@ -424,6 +442,51 @@ impl Scope<'_> {
     }
 
     /// Is `ty` `to`, or does it extend it (through its parents)?
+    /// Every function named `name` the scope sees: its overloads, the
+    /// nearest's first, none twice with the same parameters.
+    fn overloads(&self, name: &str) -> Vec<Signature> {
+        let mut out: Vec<Signature> = Vec::new();
+        for d in self.all() {
+            for s in d.overloads.get(name).into_iter().flatten() {
+                if !out.iter().any(|o| o.params == s.params) {
+                    out.push(s.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// What it costs for a value of type `from` to go where `to` is
+    /// wanted, as AngelScript counts an overload's: 0 the same type, a
+    /// step each up the types it extends, 1 an integer into a real, 1
+    /// `null` into a handle, a string or code, 2 into a number; `None`
+    /// when it can't go (a value whose type isn't known: 0).
+    fn cost(&self, from: Option<&Ty>, to: &str) -> Option<u32> {
+        let Some(from) = from else { return Some(0) };
+        let unchecked = |t: &str| t == "thistype" || self.all().any(|d| d.others.contains(t));
+        if unchecked(to) || matches!(from, Ty::Is(f) if unchecked(f)) {
+            return Some(1);
+        }
+        match from {
+            Ty::Nothing => None,
+            Ty::Null if to == "boolean" => None,
+            Ty::Null if matches!(to, "integer" | "real") => Some(2),
+            Ty::Null => Some(1),
+            Ty::Is(f) if f == to => Some(0),
+            Ty::Is(f) if f == "integer" && to == "real" => Some(1),
+            Ty::Is(f) => {
+                let mut t = f.as_str();
+                for steps in 0..64 {
+                    if t == to {
+                        return Some(steps);
+                    }
+                    t = self.parent(t)?;
+                }
+                None
+            }
+        }
+    }
+
     fn extends(&self, ty: &str, to: &str) -> bool {
         let mut t = ty;
         // A loop of `extends` mustn't hang the check.
@@ -495,10 +558,167 @@ impl Ty {
 pub fn check(program: &Program, env: &[&Declarations]) -> Vec<Diagnostic> {
     let own = Declarations::of(program);
     let scope = Scope { own: &own, env, libraries: Vec::new() };
-    let mut c = Checker { scope, out: Vec::new(), locals: HashMap::new(), returns: None, current: None, constant_fn: false, hidden_types: HashSet::new(), fields: HashMap::new(), members: HashSet::new(), in_type: false };
+    let mut c = Checker { scope, out: Vec::new(), locals: HashMap::new(), returns: None, current: None, constant_fn: false, hidden_types: HashSet::new(), fields: HashMap::new(), members: HashSet::new(), in_type: false, resolved: Vec::new() };
     c.items(&program.items);
     c.out.sort_by_key(|d| d.line);
     c.out
+}
+
+/// The name a build gives an overload of `name` taking `params`: each its
+/// own, `name__` and its parameters' types (`Log__string`, `F__nothing`).
+pub fn overload_name(name: &str, params: &[String]) -> String {
+    if params.is_empty() { format!("{name}__nothing") } else { format!("{name}__{}", params.join("_")) }
+}
+
+/// `program` with its overloads named apart for the game, which has none
+/// (extended JASS's, as AngelScript's): each function of a name more than
+/// one has (with `env`) named [`overload_name`], each call of one named as
+/// the overload it calls ([`resolve_calls`]). A program without them is
+/// left as it is.
+pub fn rename_overloads(program: &mut Program, env: &[&Declarations]) {
+    let mut all = Declarations::of(program);
+    for d in env {
+        all.extend(d);
+    }
+    // `main` and `config` are the game's to call: never overloads.
+    let overloaded: HashSet<String> = all.overloads.iter().filter(|(k, v)| v.len() > 1 && !matches!(k.as_str(), "main" | "config")).map(|(k, _)| k.clone()).collect();
+    if overloaded.is_empty() {
+        return;
+    }
+    // A native keeps its name (the game's): a call of it isn't renamed.
+    let natives: Vec<(String, Vec<String>)> = all.overloads.iter().flat_map(|(k, v)| v.iter().filter(|s| s.native).map(move |s| (k.clone(), s.params.clone()))).collect();
+    let calls: Vec<(Span, String, Vec<String>)> = resolve_calls(program, env).into_iter().filter(|(_, n, p)| !natives.iter().any(|(nn, np)| nn == n && np == p)).collect();
+    rename_items(&mut program.items, &overloaded, &calls);
+}
+
+type Calls = [(Span, String, Vec<String>)];
+
+fn rename_items(items: &mut [TopLevel], overloaded: &HashSet<String>, calls: &Calls) {
+    for item in items {
+        match item {
+            TopLevel::Function(f) => {
+                if overloaded.contains(&f.sig.name) {
+                    let params: Vec<String> = f.sig.params.iter().map(|p| p.type_name.clone()).collect();
+                    f.sig.name = overload_name(&f.sig.name, &params);
+                }
+                rename_stmts(&mut f.body, overloaded, calls);
+            }
+            TopLevel::Library(l) => rename_items(&mut l.items, overloaded, calls),
+            TopLevel::StaticIf { branches, else_branch, .. } => {
+                for (_, b) in branches {
+                    rename_items(b, overloaded, calls);
+                }
+                if let Some(b) = else_branch {
+                    rename_items(b, overloaded, calls);
+                }
+            }
+            TopLevel::Struct(st) => rename_members(&mut st.members, overloaded, calls),
+            TopLevel::Module(t) | TopLevel::Interface(t) => rename_members(&mut t.members, overloaded, calls),
+            TopLevel::Stmt(s) => rename_stmts(std::slice::from_mut(s), overloaded, calls),
+            _ => {}
+        }
+    }
+}
+
+fn rename_members(members: &mut [crate::ast::StructMember], overloaded: &HashSet<String>, calls: &Calls) {
+    for m in members {
+        if let crate::ast::StructMember::Method(m) = m
+            && let Some(body) = m.body.as_mut()
+        {
+            rename_stmts(body, overloaded, calls);
+        }
+    }
+}
+
+/// The overload a call at `span` (a statement's: `line`) of `name` calls.
+fn called(name: &str, at: Span, calls: &Calls) -> Option<String> {
+    calls.iter().find(|(s, n, _)| n == name && *s == at).map(|(_, n, p)| overload_name(n, p))
+}
+
+fn rename_stmts(body: &mut [Stmt], overloaded: &HashSet<String>, calls: &Calls) {
+    for s in body {
+        match s {
+            Stmt::Call { name, args, line, .. } => {
+                if overloaded.contains(name)
+                    && let Some(new) = called(name, Span::whole_line(*line), calls)
+                {
+                    *name = new;
+                }
+                rename_exprs(args, overloaded, calls);
+            }
+            Stmt::Local { initializer, .. } => rename_opt(initializer, overloaded, calls),
+            Stmt::Set { index, value, .. } => {
+                rename_opt(index, overloaded, calls);
+                rename_expr(value, overloaded, calls);
+            }
+            Stmt::SetMember { target, index, value, .. } => {
+                rename_expr(target, overloaded, calls);
+                rename_opt(index, overloaded, calls);
+                rename_expr(value, overloaded, calls);
+            }
+            Stmt::CallMethod { call, .. } => rename_expr(call, overloaded, calls),
+            Stmt::If { branches, else_branch, .. } | Stmt::StaticIf { branches, else_branch, .. } => {
+                for (c, b) in branches {
+                    rename_expr(c, overloaded, calls);
+                    rename_stmts(b, overloaded, calls);
+                }
+                if let Some(b) = else_branch {
+                    rename_stmts(b, overloaded, calls);
+                }
+            }
+            Stmt::Loop { body, .. } => rename_stmts(body, overloaded, calls),
+            Stmt::ExitWhen { cond, .. } => rename_expr(cond, overloaded, calls),
+            Stmt::Return { value, .. } => rename_opt(value, overloaded, calls),
+            Stmt::Debug { stmt, .. } => rename_stmts(std::slice::from_mut(stmt.as_mut()), overloaded, calls),
+        }
+    }
+}
+
+fn rename_opt(e: &mut Option<Expr>, overloaded: &HashSet<String>, calls: &Calls) {
+    if let Some(e) = e {
+        rename_expr(e, overloaded, calls);
+    }
+}
+
+fn rename_exprs(es: &mut [Expr], overloaded: &HashSet<String>, calls: &Calls) {
+    for e in es {
+        rename_expr(e, overloaded, calls);
+    }
+}
+
+fn rename_expr(e: &mut Expr, overloaded: &HashSet<String>, calls: &Calls) {
+    let span = e.span;
+    match &mut e.kind {
+        ExprKind::Call(name, args) => {
+            if overloaded.contains(name.as_str())
+                && let Some(new) = called(name, name_span(span, name), calls)
+            {
+                *name = new;
+            }
+            rename_exprs(args, overloaded, calls);
+        }
+        ExprKind::ArrayAccess(_, i) | ExprKind::Unary(_, i) | ExprKind::Member(i, _) => rename_expr(i, overloaded, calls),
+        ExprKind::Binary(a, _, b) | ExprKind::Index(a, b) => {
+            rename_expr(a, overloaded, calls);
+            rename_expr(b, overloaded, calls);
+        }
+        ExprKind::MethodCall(o, _, args) => {
+            rename_expr(o, overloaded, calls);
+            rename_exprs(args, overloaded, calls);
+        }
+        _ => {}
+    }
+}
+
+/// Each call of an overloaded function in `program` (extended JASS): its
+/// span, the function's name, and the parameters of the overload it calls,
+/// as [`check`] chooses it (what a build names it by).
+pub fn resolve_calls(program: &Program, env: &[&Declarations]) -> Vec<(Span, String, Vec<String>)> {
+    let own = Declarations::of(program);
+    let scope = Scope { own: &own, env, libraries: Vec::new() };
+    let mut c = Checker { scope, out: Vec::new(), locals: HashMap::new(), returns: None, current: None, constant_fn: false, hidden_types: HashSet::new(), fields: HashMap::new(), members: HashSet::new(), in_type: false, resolved: Vec::new() };
+    c.items(&program.items);
+    c.resolved
 }
 
 /// A variable as a function sees it: its type, is it an array, is it a
@@ -533,6 +753,9 @@ struct Checker<'a> {
     members: HashSet<String>,
     /// vJASS: checking a struct's, module's or interface's members.
     in_type: bool,
+    /// Each call of an overloaded function: its span, the name, and the
+    /// parameters of the overload it calls.
+    resolved: Vec<(Span, String, Vec<String>)>,
 }
 
 /// The span of `name` at the start of `span` (a call's, an array
@@ -777,6 +1000,41 @@ impl Checker<'_> {
             }
             Some(None) => return None,
             Some(Some(sig)) => sig.clone(),
+        };
+        // Overloads: the one the arguments fit at the least cost.
+        let overloads = self.scope.overloads(name);
+        let sig = if overloads.len() > 1 {
+            let costs: Vec<(u32, &Signature)> = overloads
+                .iter()
+                .filter(|o| o.params.len() == args.len())
+                .filter_map(|o| {
+                    let all: Option<Vec<u32>> = types.iter().zip(&o.params).map(|(t, p)| self.scope.cost(t.as_ref(), p)).collect();
+                    Some((all?.iter().sum(), o))
+                })
+                .collect();
+            let shown = |o: &Signature| format!("{name}({})", o.params.join(", "));
+            match costs.iter().map(|(c, _)| *c).min() {
+                None => {
+                    let given: Vec<String> = types.iter().map(|t| t.as_ref().map_or("?".to_string(), |t| t.name().to_string())).collect();
+                    let have: Vec<String> = overloads.iter().map(shown).collect();
+                    self.push(Diagnostic::error(rule::ARGUMENT_COUNT, format!("no '{name}' takes ({}): there are {}", given.join(", "), have.join(", ")), line), span);
+                    return Some(overloads[0].returns.as_deref().map_or(Ty::Nothing, Ty::of));
+                }
+                Some(best) => {
+                    let fit: Vec<&Signature> = costs.iter().filter(|(c, _)| *c == best).map(|(_, o)| *o).collect();
+                    if fit.len() > 1 {
+                        let both: Vec<String> = fit.iter().map(|o| shown(o)).collect();
+                        self.push(Diagnostic::error(rule::AMBIGUOUS_CALL, format!("'{name}' could be {}: they fit as well (convert an argument to say which)", both.join(" or ")), line), span);
+                    }
+                    let chosen = fit[0].clone();
+                    // A statement's call (`call F()`): its line's.
+                    let at = span.unwrap_or(Span::whole_line(line));
+                    self.resolved.push((at, name.to_string(), chosen.params.clone()));
+                    chosen
+                }
+            }
+        } else {
+            sig
         };
         if self.constant_fn && !sig.constant {
             self.push(Diagnostic::error(rule::CONSTANT_FUNCTION, format!("a constant function calls '{name}', which isn't constant"), line), span);

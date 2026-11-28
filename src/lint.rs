@@ -186,6 +186,24 @@ fn check_duplicate_top_level_names(program: &Program, diags: &mut Vec<Diagnostic
             ));
             continue;
         }
+        // Another function of the name with other parameters: an overload
+        // (extended JASS's; the game has none, `function-overload`).
+        let params = |i: &TopLevel| match i {
+            TopLevel::Function(f) => Some(f.sig.params.iter().map(|p| p.type_name.clone()).collect::<Vec<_>>()),
+            _ => None,
+        };
+        let mine = params(item);
+        let same_params = program.items.iter().any(|i| matches!(i, TopLevel::Function(g) if g.sig.name == *name && g.sig.line != line && Some(g.sig.params.iter().map(|p| p.type_name.clone()).collect::<Vec<_>>()) == mine && g.sig.line < line));
+        // `main` and `config`: the game's to call, never overloads.
+        let entry = matches!(name.as_str(), "main" | "config");
+        if first.is_some() && mine.is_some() && !same_params && !entry && program.items.iter().any(|i| matches!(i, TopLevel::Function(g) if g.sig.name == *name && g.sig.line == first.unwrap_or(0))) {
+            diags.push(Diagnostic::error(
+                rule::FUNCTION_OVERLOAD,
+                format!("another '{name}' with other parameters (the first at line {}): an overload, which the game doesn't have (the build names each its own)", first.unwrap_or(0)),
+                line,
+            ));
+            continue;
+        }
         if let Some(first) = first {
             diags.push(Diagnostic::error(rule::DUPLICATE_DECLARATION, 
                 format!("duplicate function '{name}' (first declared at line {first})"),

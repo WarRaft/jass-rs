@@ -431,3 +431,14 @@ fn world_editors_default_real_isnt_an_overflow() {
     let lines: Vec<usize> = lint_with(&p, &Options { source: Some(src), ..Default::default() }).into_iter().filter(|d| d.rule == rule::NUMBER_OVERFLOW).map(|d| d.line).collect();
     assert_eq!(lines, [3]);
 }
+
+#[test]
+fn an_overload_is_the_game_s_problem_alone() {
+    // Other parameters: an overload (`function-overload`, off but in
+    // strict JASS); the same: a duplicate.
+    let src = "function F takes integer i returns nothing\nendfunction\nfunction F takes real r returns nothing\nendfunction\nfunction F takes integer j returns nothing\nendfunction\n";
+    let diags = lint_src(src);
+    let of = |r: &str| diags.iter().filter(|d| d.rule == r).map(|d| d.line).collect::<Vec<_>>();
+    assert_eq!(of(rule::FUNCTION_OVERLOAD), [3]);
+    assert_eq!(of(rule::DUPLICATE_DECLARATION), [5]);
+}

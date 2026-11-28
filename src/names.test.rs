@@ -588,3 +588,57 @@ endlibrary
     // `StringLength` isn't in this test's common.j: that alone.
     assert_eq!(got, [(15, "unknown-name", "the function 'StringLength' is declared nowhere".to_string())], "{got:?}");
 }
+
+/// Extended JASS's overloads (as AngelScript's): the one the arguments fit
+/// at the least cost (a step up the types extended, an integer into a
+/// real, `null`), two as cheap an error, none an error; the return type
+/// chooses nothing.
+#[test]
+fn overloads_chosen_by_their_arguments() {
+    let src = "type widget extends handle\ntype unit extends widget\n\
+function Log takes string s returns nothing\nendfunction\n\
+function Log takes integer i returns nothing\nendfunction\n\
+function Log takes widget w returns nothing\nendfunction\n\
+function Both takes integer a, real b returns nothing\nendfunction\n\
+function Both takes real a, integer b returns nothing\nendfunction\n\
+function U takes nothing returns unit\n    return null\nendfunction\n\
+function Use takes nothing returns nothing\n    call Log(\"a\")\n    call Log(1)\n    call Log(U())\n    call Log(true)\n    call Both(1, 1)\nendfunction\n";
+    let program = crate::parse_with(src, crate::Dialect::Jass).unwrap();
+    let found: Vec<(String, usize)> = check(&program, &[]).into_iter().map(|d| (d.rule.to_string(), d.line)).collect();
+    assert_eq!(found, [("argument-count".to_string(), 20), ("ambiguous-call".to_string(), 21)], "{:?}", check(&program, &[]));
+    let calls: Vec<(usize, Vec<String>)> = resolve_calls(&program, &[]).into_iter().filter(|(_, n, _)| n == "Log").map(|(s, _, p)| (s.start_line, p)).collect();
+    assert_eq!(calls, [(17, vec!["string".to_string()]), (18, vec!["integer".to_string()]), (19, vec!["widget".to_string()])]);
+}
+
+#[test]
+fn overloads_named_apart_for_the_game() {
+    let src = "native Native takes integer i returns nothing\n\
+function Log takes string s returns nothing\nendfunction\n\
+function Log takes integer i returns nothing\n    call Log(I2S(i))\nendfunction\n\
+function I2S takes integer i returns string\n    return \"\"\nendfunction\n\
+function Use takes nothing returns nothing\n    call Log(1)\n    call Native(2)\nendfunction\n";
+    let mut program = crate::parse_with(src, crate::Dialect::Jass).unwrap();
+    rename_overloads(&mut program, &[]);
+    let functions: Vec<&str> = program.items.iter().filter_map(|i| match i {
+        TopLevel::Function(f) => Some(f.sig.name.as_str()),
+        _ => None,
+    }).collect();
+    assert_eq!(functions, ["Log__string", "Log__integer", "I2S", "Use"]);
+    // The calls: each the overload it calls; the native's as it is.
+    let mut calls: Vec<String> = Vec::new();
+    for i in &program.items {
+        if let TopLevel::Function(f) = i {
+            for st in &f.body {
+                if let Stmt::Call { name, args, .. } = st {
+                    calls.push(name.clone());
+                    for a in args {
+                        if let ExprKind::Call(n, _) = &a.kind {
+                            calls.push(n.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(calls, ["Log__string", "I2S", "Log__integer", "Native"]);
+}
