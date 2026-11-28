@@ -701,3 +701,24 @@ fn a_dot_starting_a_line_starts_a_statement() {
     let rendered = format!("{p:?}");
     assert_eq!(rendered.matches("SetMember").count(), 3, "{rendered}");
 }
+
+/// vJASS: a static method's local `this` set, with `set` left out too.
+#[test]
+fn a_static_method_s_this_is_set() {
+    let src = "struct S\n    static method u takes nothing returns nothing\n        local thistype this\n        set this = 1\n        this = 2\n    endmethod\nendstruct\n";
+    crate::parse_with(src, crate::Dialect::VJass).unwrap_or_else(|e| panic!("{e:?}"));
+}
+
+/// As JassHelper reads them: an interface method's parameter its type
+/// alone; an interface ended by `endstruct`.
+#[test]
+fn an_interface_as_jasshelper_lets_it_be() {
+    let src = "interface I\n    method m takes agent, integer returns nothing defaults nothing\nendstruct\n";
+    let p = crate::parse_with(src, crate::Dialect::VJass).unwrap_or_else(|e| panic!("{e:?}"));
+    let TopLevel::Interface(t) = &p.items[0] else { panic!("{p:?}") };
+    let StructMember::Method(m) = &t.members[0] else { panic!() };
+    let names: Vec<&str> = m.sig.params.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["_1", "_2"]);
+    // A function's parameter still needs its name.
+    assert!(crate::parse_with("function f takes agent returns nothing\nendfunction\n", crate::Dialect::VJass).is_err());
+}

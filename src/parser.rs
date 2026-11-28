@@ -13,6 +13,8 @@ pub struct Parser {
     /// that begin a declaration, a statement, or end a block), recorded to
     /// check the line breaks once the program is read ([`check_lines`]).
     lines: Option<Vec<usize>>,
+    /// In an interface: a method's parameter may be its type alone.
+    interface: bool,
 }
 
 impl TokenParser for Parser {
@@ -29,6 +31,7 @@ impl Parser {
             ts: TokenStream::new(tokens),
             vjass: false,
             lines: None,
+            interface: false,
         }
     }
 
@@ -341,14 +344,20 @@ impl Parser {
         } else {
             None
         };
-        let members = self.members(end)?;
+        self.interface = open == Kw::Interface;
+        let members = self.members(end);
+        self.interface = false;
+        let members = members?;
         let end_line = self.advance().line;
         Ok((name, size, members, end_line))
     }
 
     /// A struct's, interface's or module's members, up to `end`.
+    /// Any of `endstruct`, `endinterface`, `endmodule` ends one, as
+    /// JassHelper reads them (a map it built has `interface` ...
+    /// `endstruct`).
     fn members(&mut self, end: Kw) -> Result<Vec<StructMember>, ParseError> {
-        self.members_until(end, &[end])
+        self.members_until(end, &[Kw::EndStruct, Kw::EndInterface, Kw::EndModule])
     }
 
     /// `static if cond then` ... `endif` among the members of a type that
@@ -610,10 +619,11 @@ impl Parser {
             self.advance();
             Vec::new()
         } else {
-            let mut params = vec![self.param()?];
+            let mut params = vec![self.param(1)?];
             while self.check(&TokenKind::Punct(Punct::Comma)) {
                 self.advance();
-                params.push(self.param()?);
+                let k = params.len() + 1;
+                params.push(self.param(k)?);
             }
             params
         };
@@ -638,8 +648,14 @@ impl Parser {
         })
     }
 
-    fn param(&mut self) -> Result<Param, ParseError> {
+    /// The `k`th parameter. An interface method's may be its type alone
+    /// (`takes agent returns nothing`, which JassHelper lets through):
+    /// named `_k`, which no name written can be.
+    fn param(&mut self, k: usize) -> Result<Param, ParseError> {
         let type_name = self.expect_type_name()?;
+        if self.interface && matches!(self.peek_kind(), TokenKind::Punct(Punct::Comma) | TokenKind::Keyword(Kw::Returns)) {
+            return Ok(Param { type_name, name: format!("_{k}") });
+        }
         let name = self.expect_identifier()?;
         Ok(Param { type_name, name })
     }
@@ -860,6 +876,8 @@ impl Parser {
                     Ok(Stmt::SetMember { target: *member, index: Some(*index), op, value, line, keyword })
                 }
                 ExprKind::Var(name) => Ok(Stmt::Set { name, index: None, op, value, line, keyword }),
+                // `this` of a static method: its local of that name.
+                ExprKind::This => Ok(Stmt::Set { name: "this".into(), index: None, op, value, line, keyword }),
                 ExprKind::ArrayAccess(name, index) => Ok(Stmt::Set { name, index: Some(*index), op, value, line, keyword }),
                 // An element of what isn't a name: a cast's (`Table(this)[i]`).
                 ExprKind::Index(of, index) if matches!(of.kind, ExprKind::Call(..) | ExprKind::MethodCall(..) | ExprKind::Index(..)) => {
