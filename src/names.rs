@@ -874,6 +874,15 @@ impl Checker<'_> {
                         _ => own,
                     };
                     self.members = self.scope.members_of(&own);
+                    // A module's: those of the structs implementing it too,
+                    // any file's (JassHelper puts the module into each).
+                    if let TopLevel::Module(m) = item {
+                        let users: Vec<Members> = self.scope.all().flat_map(|d| d.structs.values()).filter(|s| s.implements.contains(&m.name)).cloned().collect();
+                        for s in users {
+                            let theirs = self.scope.members_of(&Members { implements: Vec::new(), ..s });
+                            self.members.extend(theirs);
+                        }
+                    }
                     // What every struct has (JassHelper's).
                     self.members.extend(["allocate", "deallocate", "create", "destroy", "getType", "typeid"].map(String::from));
                     self.in_type = true;

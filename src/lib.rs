@@ -21,7 +21,7 @@ pub use parser::{ParseError, Parser};
 pub use printer::{render_dot, render_tree};
 pub use query::{find_node_at, find_node_in, AstRef};
 pub use semantic::{
-    encoded_semantic_tokens, semantic_tokens, semantic_tokens_and_symbols, semantic_tokens_with, symbols,
+    encoded_semantic_tokens, semantic_tokens, semantic_tokens_and_symbols, semantic_tokens_and_symbols_around, semantic_tokens_with, symbols, symbols_around, Around,
 };
 
 /// Parses strict JASS, exactly what the game reads (a built `war3map.j`,

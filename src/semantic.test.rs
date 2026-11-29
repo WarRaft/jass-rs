@@ -234,7 +234,7 @@ fn set_and_call_left_out_after_locals() {
     let mut syms = Vec::new();
     let mut out = Vec::new();
     let lexed = crate::lexer::Lexer::tokenize(src).unwrap();
-    Classifier::new(&lexed).run(&mut out, &mut syms);
+    Classifier::new(&lexed, &Around::new()).run(&mut out, &mut syms);
     assert!(!syms.iter().any(|o| o.name == "KillUnit" && o.kind == K::Local), "{syms:?}");
 }
 
@@ -248,7 +248,7 @@ fn a_local_without_local() {
     let mut syms = Vec::new();
     let mut out = Vec::new();
     let lexed = crate::lexer::Lexer::tokenize(src).unwrap();
-    Classifier::new(&lexed).run(&mut out, &mut syms);
+    Classifier::new(&lexed, &Around::new()).run(&mut out, &mut syms);
     assert!(syms.iter().any(|o| o.name == "i" && o.kind == K::Local && o.declaration), "{syms:?}");
     assert!(syms.iter().any(|o| o.name == "g" && o.kind == K::Global && o.declaration), "{syms:?}");
 }
@@ -404,4 +404,20 @@ fn a_public_name_and_its_spelling_outside() {
     assert_eq!(starts, [(2, "Start", Some("Lib_Start")), (5, "Start", Some("Lib_Start")), (9, "Lib_Start", None)]);
     let decl = syms.iter().find(|o| o.declaration && o.name == "Start").unwrap();
     assert!(syms.iter().filter(|o| o.name.ends_with("Start")).all(|o| o.same_symbol(decl)));
+}
+
+/// A module's method names the members of the struct implementing it
+/// without `this.` (JassHelper puts the module into the struct): this
+/// file's struct, and another file's as `around` gives them.
+#[test]
+fn a_module_sees_its_struct_s_members() {
+    let src = "module M\n    method m takes nothing returns nothing\n        set count = 1\n        call step()\n        set gone = 2\n    endmethod\nendmodule\nstruct S\n    integer count\n    implement M\nendstruct\n";
+    let kind = |syms: &[Occurrence], n: &str| syms.iter().find(|o| o.name == n && !o.declaration).map(|o| o.scope.clone());
+    let syms = crate::symbols(src, crate::Dialect::VJass);
+    assert_eq!(kind(&syms, "count"), Some(Scope::Member));
+    assert_eq!(kind(&syms, "step"), Some(Scope::Project));
+    // `step` and `gone`: another file's struct's, implementing M.
+    let around: Around = [("M".to_string(), ["step", "gone"].map(String::from).into_iter().collect())].into_iter().collect();
+    let syms = crate::symbols_around(src, crate::Dialect::VJass, &around);
+    assert_eq!((kind(&syms, "step"), kind(&syms, "gone")), (Some(Scope::Member), Some(Scope::Member)));
 }

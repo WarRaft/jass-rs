@@ -646,7 +646,9 @@ extends (an interface's method and a struct's implementing it are one:
 by name; a name after `.` is one, and so is a
 name a method uses without `this.` that its struct has: its own, its
 modules' (`implement`) and its parent's (`extends`), the ones the file
-declares. `requires A, optional B` (without commas, over lines) names
+declares; a module's, the members of the structs implementing it too,
+this file's and others' (`Around`, given by the editor: JassHelper puts
+the module into each struct). `requires A, optional B` (without commas, over lines) names
 libraries; `implement M` a module; `S.m`, `function S.m` the struct;
 `F.evaluate()`, `F.execute()`, `hook N F` functions.
 

@@ -49,11 +49,28 @@ pub fn symbols(src: &str, dialect: Dialect) -> Vec<Occurrence> {
 /// Semantic tokens and symbol occurrences in one pass: they come from the
 /// same classification.
 pub fn semantic_tokens_and_symbols(src: &str, dialect: Dialect) -> (Vec<SemanticToken>, Vec<Occurrence>) {
+    semantic_tokens_and_symbols_around(src, dialect, &Around::new())
+}
+
+/// vJASS: the members of the structs that implement each module (by the
+/// module's name), as other files declare them: a module's methods name
+/// them without `this.`, as the struct's own (JassHelper puts the module
+/// into the struct).
+pub type Around = HashMap<String, HashSet<String>>;
+
+/// [`semantic_tokens_and_symbols`] with what other files' structs give the
+/// modules here ([`Around`]).
+pub fn semantic_tokens_and_symbols_around(src: &str, dialect: Dialect, around: &Around) -> (Vec<SemanticToken>, Vec<Occurrence>) {
     let lexed = parser_rs::tokenize_lossy(src, dialect.spec());
     let mut out = comment_tokens(&lexed.comments, src);
     let mut symbols = Vec::new();
-    Classifier::new(&lexed.tokens).run(&mut out, &mut symbols);
+    Classifier::new(&lexed.tokens, around).run(&mut out, &mut symbols);
     (out, symbols)
+}
+
+/// [`symbols`] with [`Around`].
+pub fn symbols_around(src: &str, dialect: Dialect, around: &Around) -> Vec<Occurrence> {
+    semantic_tokens_and_symbols_around(src, dialect, around).1
 }
 
 fn occurrence(t: &Token, name: &str, kind: K, declaration: bool, scope: Scope) -> Occurrence {
@@ -252,7 +269,7 @@ fn method_name(toks: &[Token], i: usize) -> Option<usize> {
 }
 
 impl<'a> Classifier<'a> {
-    fn new(toks: &'a [Token]) -> Self {
+    fn new(toks: &'a [Token], around: &Around) -> Self {
         let mut symbols = Symbols::default();
         for (i, t) in toks.iter().enumerate() {
             let next = |n: usize| toks.get(i + n);
@@ -274,7 +291,7 @@ impl<'a> Classifier<'a> {
                 _ => {}
             }
         }
-        symbols.members = members(toks);
+        symbols.members = members(toks, around);
         Classifier { toks, symbols }
     }
 
@@ -734,11 +751,12 @@ impl<'a> Classifier<'a> {
 /// by the index of its name's token: its own, then those of the modules
 /// it implements and of the struct it extends, when this file declares
 /// them (a module's own modules, a parent's parent, too).
-fn members(toks: &[Token]) -> HashMap<usize, HashSet<String>> {
+fn members(toks: &[Token], around: &Around) -> HashMap<usize, HashSet<String>> {
     struct Body {
         name: String,
         own: HashSet<String>,
         uses: Vec<String>,
+        module: bool,
     }
     let mut bodies: Vec<(usize, Body)> = Vec::new();
     let mut current: Option<usize> = None;
@@ -755,7 +773,7 @@ fn members(toks: &[Token]) -> HashMap<usize, HashSet<String>> {
                     if let Some(p) = line.iter().take_while(|x| x.line == t.line).position(|x| is_kw(Some(x), Kw::Extends)) {
                         uses.extend(ident(line.get(p + 1)).map(String::from));
                     }
-                    bodies.push((i + 1, Body { name: n.to_string(), own: HashSet::new(), uses }));
+                    bodies.push((i + 1, Body { name: n.to_string(), own: HashSet::new(), uses, module: *kw == Kw::Module }));
                     current = Some(bodies.len() - 1);
                     interface = *kw == Kw::Interface;
                     in_method = false;
@@ -808,6 +826,18 @@ fn members(toks: &[Token]) -> HashMap<usize, HashSet<String>> {
             todo.extend(bodies[b].1.uses.iter().filter_map(|u| by_name.get(u.as_str()).copied()));
         }
         out.insert(*at, all);
+    }
+    // A module's: those of the structs implementing it too (this file's,
+    // and other files' as `around` has them).
+    let whole: Vec<(String, HashSet<String>)> = bodies.iter().map(|(at, b)| (b.name.clone(), out[at].clone())).collect();
+    for (at, b) in bodies.iter().filter(|(_, b)| b.module) {
+        let mut add: HashSet<String> = around.get(&b.name).cloned().unwrap_or_default();
+        for ((_, user), (_, theirs)) in bodies.iter().zip(&whole) {
+            if !user.module && user.uses.contains(&b.name) {
+                add.extend(theirs.iter().cloned());
+            }
+        }
+        out.get_mut(at).expect("each body").extend(add);
     }
     out
 }

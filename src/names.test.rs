@@ -668,3 +668,14 @@ fn a_scope_s_private_function_keeps_its_name() {
     let TopLevel::Function(u) = &l.items[1] else { panic!() };
     assert!(matches!(&u.body[0], Stmt::Call { name, .. } if name == "Start"), "{:?}", u.body);
 }
+
+/// vJASS: a module's methods name the members of the structs implementing
+/// it alone, another file's struct too (JassHelper puts the module in).
+#[test]
+fn a_module_names_its_struct_s_members() {
+    let m = crate::parse_with("module M\n    method bump takes nothing returns nothing\n        set count = count + 1\n        call step()\n    endmethod\nendmodule\n", crate::Dialect::VJass).unwrap();
+    let s = crate::parse_with("struct S\n    integer count\n    method step takes nothing returns nothing\n    endmethod\n    implement M\nendstruct\n", crate::Dialect::VJass).unwrap();
+    let other = Declarations::of(&s);
+    let found: Vec<String> = check(&m, &[&other]).into_iter().map(|d| d.message).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
