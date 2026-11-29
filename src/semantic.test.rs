@@ -392,3 +392,16 @@ fn a_member_says_what_it_s_of() {
     let owners: Vec<(usize, &str)> = syms.iter().filter(|o| o.name == "path" && !o.declaration).map(|o| (o.line, o.namespace.as_str())).collect();
     assert_eq!(owners, [(8, "A"), (9, "A"), (10, "A"), (11, "B"), (19, "A"), (20, "B"), (21, "B"), (22, "B"), (23, "")]);
 }
+
+/// vJASS: a library's public name, known outside as `Lib_name`: its
+/// declaration and its uses inside (written alone) say so; one outside is
+/// named so; another library's name of the same spelling isn't it.
+#[test]
+fn a_public_name_and_its_spelling_outside() {
+    let src = "library Lib\n    public function Start takes nothing returns nothing\n    endfunction\n    function Use takes nothing returns nothing\n        call Start()\n    endfunction\nendlibrary\nfunction Out takes nothing returns nothing\n    call Lib_Start()\nendfunction\n";
+    let syms = crate::symbols(src, crate::Dialect::VJass);
+    let starts: Vec<(usize, &str, Option<&str>)> = syms.iter().filter(|o| o.name.ends_with("Start")).map(|o| (o.line, o.name.as_str(), o.public.as_deref())).collect();
+    assert_eq!(starts, [(2, "Start", Some("Lib_Start")), (5, "Start", Some("Lib_Start")), (9, "Lib_Start", None)]);
+    let decl = syms.iter().find(|o| o.declaration && o.name == "Start").unwrap();
+    assert!(syms.iter().filter(|o| o.name.ends_with("Start")).all(|o| o.same_symbol(decl)));
+}

@@ -633,8 +633,9 @@ vJASS (in `Dialect::VJass`: its words are keywords there alone, so plain
 JASS is read as before): a library's or a scope's `private` names are in
 its own local scope, and so are its uses of them, above the declaration
 too (`initializer Init`), a scope's in a library seeing the library's;
-`public` ones, and any other, are the project's (as `name`: the
-`Scope_name` spelling isn't linked). A struct's (interface's, module's)
+`public` ones, and any other, are the project's; a public one is known
+outside as `Lib_name` (`Occurrence::public` on its declaration and on its
+uses inside, written alone), one symbol with a use outside spelled so. A struct's (interface's, module's)
 fields and methods are members, each saying what it's of
 (`Occurrence::namespace`: a declaration its struct, a reference the
 type before its dot as the file tells it, a local's, a parameter's, a

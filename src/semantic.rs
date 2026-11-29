@@ -67,6 +67,7 @@ fn occurrence(t: &Token, name: &str, kind: K, declaration: bool, scope: Scope) -
         scope,
         namespace: String::new(),
         qualifier: None,
+        public: None,
     }
 }
 
@@ -197,8 +198,8 @@ fn type_at(toks: &[Token], j: usize, current: Option<&str>, scope: Option<&Funct
 /// A vJASS block the classifier is in.
 enum Block {
     /// A library or a scope: its local scope number, which its private
-    /// declarations are in.
-    Library(u32),
+    /// declarations are in, and its name (its public ones' `Name_x`).
+    Library(u32, String),
     /// A struct, interface or module: its name, and its members.
     Type { name: String, members: HashSet<String>, interface: bool },
 }
@@ -327,6 +328,10 @@ impl<'a> Classifier<'a> {
         let mut requires = false;
         // The line a `private` or `public` stands on, and which.
         let mut private_line: Option<usize> = None;
+        // The line a `public` stands on; each library's public names, with
+        // the name each is known by outside (`Lib_x`).
+        let mut public_line: Option<usize> = None;
+        let mut publics: HashMap<u32, HashMap<String, String>> = HashMap::new();
         let mut hook_line: Option<usize> = None;
         // Each library's private names, and the project-scope references
         // made inside libraries (with the libraries around, innermost
@@ -350,7 +355,7 @@ impl<'a> Classifier<'a> {
                 .iter()
                 .rev()
                 .filter_map(|b| match b {
-                    Block::Library(id) => Some(*id),
+                    Block::Library(id, _) => Some(*id),
                     _ => None,
                 })
                 .collect();
@@ -382,10 +387,10 @@ impl<'a> Classifier<'a> {
                         TokenKind::Keyword(Kw::EndFunction | Kw::EndMethod) => scope = None,
                         TokenKind::Keyword(Kw::Library | Kw::LibraryOnce | Kw::Scope) if declares => {
                             signatures += 1;
-                            blocks.push(Block::Library(signatures));
+                            blocks.push(Block::Library(signatures, ident(next).unwrap_or_default().to_string()));
                         }
                         TokenKind::Keyword(Kw::EndLibrary | Kw::EndScope) => {
-                            if let Some(at) = blocks.iter().rposition(|b| matches!(b, Block::Library(_))) {
+                            if let Some(at) = blocks.iter().rposition(|b| matches!(b, Block::Library(..))) {
                                 blocks.truncate(at);
                             }
                         }
@@ -402,8 +407,14 @@ impl<'a> Classifier<'a> {
                             scope = None;
                         }
                         TokenKind::Keyword(Kw::Requires | Kw::Needs | Kw::Uses) => requires = true,
-                        TokenKind::Keyword(Kw::Private) => private_line = Some(t.line),
-                        TokenKind::Keyword(Kw::Public) => private_line = None,
+                        TokenKind::Keyword(Kw::Private) => {
+                            private_line = Some(t.line);
+                            public_line = None;
+                        }
+                        TokenKind::Keyword(Kw::Public) => {
+                            private_line = None;
+                            public_line = Some(t.line);
+                        }
                         TokenKind::Keyword(Kw::Hook) => hook_line = Some(t.line),
                         TokenKind::Embedded(block) => {
                             let mut next = signatures + 1;
@@ -691,6 +702,18 @@ impl<'a> Classifier<'a> {
                     SemanticToken::at(t, ty, mods.with_if(modified, M::Modification))
                 }
             };
+            // A library's public declaration (not a member's: a struct's
+            // public member is the struct's): the name it's known by
+            // outside.
+            if public_line == Some(t.line)
+                && in_type.is_none()
+                && let Some(Block::Library(id, lib)) = blocks.iter().rev().find(|b| matches!(b, Block::Library(..)))
+                && let Some(o) = syms.last_mut().filter(|o| o.declaration && o.line == t.line && o.col == t.col && o.scope == Scope::Project)
+            {
+                let alias = format!("{lib}_{}", o.name);
+                publics.entry(*id).or_default().insert(o.name.clone(), alias.clone());
+                o.public = Some(alias);
+            }
             out.push(token);
         }
 
@@ -699,6 +722,9 @@ impl<'a> Classifier<'a> {
         for (index, libraries) in lib_refs {
             if let Some(id) = libraries.iter().find(|id| privates.get(id).is_some_and(|names| names.contains(&syms[index].name))) {
                 syms[index].scope = Scope::Local(*id);
+            } else if let Some(alias) = libraries.iter().find_map(|id| publics.get(id).and_then(|names| names.get(&syms[index].name))) {
+                // A public name of a library around it, written alone.
+                syms[index].public = Some(alias.clone());
             }
         }
     }
