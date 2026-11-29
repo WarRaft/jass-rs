@@ -122,11 +122,75 @@ struct FunctionScope {
     id: u32,
     params: HashSet<String>,
     locals: HashSet<String>,
+    /// Each parameter's and local's declared type.
+    types: HashMap<String, String>,
 }
 
 impl FunctionScope {
     fn new(id: u32) -> Self {
-        FunctionScope { id, params: HashSet::new(), locals: HashSet::new() }
+        FunctionScope { id, params: HashSet::new(), locals: HashSet::new(), types: HashMap::new() }
+    }
+}
+
+/// The type the value ending at token `j` is, as far as the file tells:
+/// `this`, `thistype` and `.x` alone the struct around; a struct's name
+/// itself (`S.x`); a parameter's, a local's, a global's declared type; a
+/// field's (`a.b`, `b` of `a`'s type; `b` alone in a method, its struct's
+/// field); an element (`a[i]`) its array's. `None` past that (a call's
+/// value).
+fn type_at(toks: &[Token], j: usize, current: Option<&str>, scope: Option<&FunctionScope>, globals: &HashMap<String, String>, fields: &HashMap<(String, String), String>, structs: &dyn Fn(&str) -> bool, depth: usize) -> Option<String> {
+    if depth > 16 {
+        return None;
+    }
+    let t = toks.get(j)?;
+    match &t.kind {
+        TokenKind::Keyword(Kw::This | Kw::ThisType) => current.map(String::from),
+        TokenKind::Punct(Punct::RBracket) => {
+            // `a[i]`: back to its `[`, the array's name before it.
+            let mut level = 0;
+            let mut k = j;
+            loop {
+                match &toks.get(k)?.kind {
+                    TokenKind::Punct(Punct::RBracket) => level += 1,
+                    TokenKind::Punct(Punct::LBracket) => {
+                        level -= 1;
+                        if level == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                k = k.checked_sub(1)?;
+            }
+            type_at(toks, k.checked_sub(1)?, current, scope, globals, fields, structs, depth + 1)
+        }
+        TokenKind::Ident(n) => {
+            let after_dot = j.checked_sub(1).and_then(|k| toks.get(k)).is_some_and(|p| matches!(p.kind, TokenKind::Punct(Punct::Dot)));
+            if after_dot {
+                // `a.b`: `b` of `a`'s type (`.b` alone: of the struct around).
+                let before = j.checked_sub(2).and_then(|k| toks.get(k).map(|t| (k, t)));
+                let owner = match before {
+                    Some((k, p)) if p.line == t.line && matches!(p.kind, TokenKind::Ident(_) | TokenKind::Punct(Punct::RBracket | Punct::RParen) | TokenKind::Keyword(Kw::This | Kw::ThisType)) => {
+                        type_at(toks, k, current, scope, globals, fields, structs, depth + 1)?
+                    }
+                    _ => current?.to_string(),
+                };
+                return fields.get(&(owner, n.clone())).cloned();
+            }
+            if let Some(ty) = scope.and_then(|s| s.types.get(n)) {
+                return Some(ty.clone());
+            }
+            if structs(n) {
+                return Some(n.clone());
+            }
+            if let Some(c) = current
+                && let Some(ty) = fields.get(&(c.to_string(), n.clone()))
+            {
+                return Some(ty.clone());
+            }
+            globals.get(n).cloned()
+        }
+        _ => None,
     }
 }
 
@@ -271,6 +335,10 @@ impl<'a> Classifier<'a> {
         // may be used above its declaration).
         let mut privates: HashMap<u32, HashSet<String>> = HashMap::new();
         let mut lib_refs: Vec<(usize, Vec<u32>)> = Vec::new();
+        // The declared types the file says: its globals', each struct's
+        // fields' (by the struct and the field): what a member is of.
+        let mut global_types: HashMap<String, String> = HashMap::new();
+        let mut field_types: HashMap<(String, String), String> = HashMap::new();
 
         for (i, t) in toks.iter().enumerate() {
             let prev = i.checked_sub(1).and_then(|j| toks.get(j));
@@ -470,7 +538,21 @@ impl<'a> Classifier<'a> {
                 // A member: `a.b`, `.b`, `a.b()`.
                 Some(TokenKind::Punct(Punct::Dot)) => {
                     let method = is_punct(next, Punct::LParen);
-                    syms.push(member(if method { K::Method } else { K::Field }, false));
+                    let mut o = member(if method { K::Method } else { K::Field }, false);
+                    // What it's a member of: the type of what's before the dot.
+                    let current = in_type.map(|(n, _, _)| n);
+                    let structs = |n: &str| self.is_struct_like(n);
+                    o.namespace = {
+                        let before = i.checked_sub(2).and_then(|k| toks.get(k).map(|x| (k, x)));
+                        match before {
+                            Some((k, p)) if p.line == t.line && matches!(p.kind, TokenKind::Ident(_) | TokenKind::Punct(Punct::RBracket | Punct::RParen) | TokenKind::Keyword(Kw::This | Kw::ThisType)) => {
+                                type_at(toks, k, current, scope.as_ref(), &global_types, &field_types, &structs, 0).unwrap_or_default()
+                            }
+                            // `.b` alone: the struct around.
+                            _ => current.unwrap_or_default().to_string(),
+                        }
+                    };
+                    syms.push(o);
                     let modified = matches!(next.map(|n| &n.kind), Some(TokenKind::Punct(Punct::Assign | Punct::PlusAssign | Punct::MinusAssign)));
                     let ty = if method { T::Method } else { T::Property };
                     SemanticToken::at(t, ty, Modifiers::NONE.with_if(modified, M::Modification))
@@ -513,25 +595,47 @@ impl<'a> Classifier<'a> {
                 }
                 // `<type> name` / `<type> array name`: the declared name
                 Some(TokenKind::Ident(_) | TokenKind::Keyword(Kw::Array | Kw::ThisType)) => {
+                    // Its type: the word before it (`array`'s before that).
+                    let ty_at = |k: usize| match toks.get(k).map(|x| &x.kind) {
+                        Some(TokenKind::Ident(ty)) => Some(ty.clone()),
+                        Some(TokenKind::Keyword(Kw::ThisType)) => in_type.map(|(n, _, _)| n.to_string()),
+                        _ => None,
+                    };
+                    let declared = match prev.map(|p| &p.kind) {
+                        Some(TokenKind::Keyword(Kw::Array)) => i.checked_sub(2).and_then(ty_at),
+                        _ => ty_at(i - 1),
+                    };
                     if sig_line == Some(t.line) {
                         if let Some(s) = scope.as_mut() {
                             s.params.insert(name.to_string());
+                            if let Some(ty) = &declared {
+                                s.types.insert(name.to_string(), ty.clone());
+                            }
                         }
                         let id = signatures;
                         syms.push(occurrence(t, name, K::Parameter, true, Scope::Local(id)));
                         SemanticToken::at(t, T::Parameter, decl)
                     } else if let Some(s) = scope.as_mut() {
                         s.locals.insert(name.to_string());
+                        if let Some(ty) = &declared {
+                            s.types.insert(name.to_string(), ty.clone());
+                        }
                         syms.push(occurrence(t, name, K::Local, true, Scope::Local(s.id)));
                         SemanticToken::at(t, T::Variable, decl)
-                    } else if in_type.is_some() {
+                    } else if let Some((owner, _, _)) = in_type {
                         // A struct's field.
+                        if let Some(ty) = &declared {
+                            field_types.insert((owner.to_string(), name.to_string()), ty.clone());
+                        }
                         syms.push(member(K::Field, true));
                         let readonly = self.symbols.constants.contains(name);
                         let is_static = toks[..i].iter().rev().take_while(|p| p.line == t.line).any(|p| is_kw(Some(p), Kw::Static));
                         SemanticToken::at(t, T::Property, decl.with_if(readonly, M::Readonly).with_if(is_static, M::Static))
                     } else {
                         // A global, in `globals` or at the top level.
+                        if let Some(ty) = &declared {
+                            global_types.insert(name.to_string(), ty.clone());
+                        }
                         let readonly = self.symbols.constants.contains(name);
                         let kind = if readonly { K::Constant } else { K::Global };
                         syms.push(occurrence(t, name, kind, true, library_scope(&mut privates)));
@@ -542,7 +646,9 @@ impl<'a> Classifier<'a> {
                 _ if is_punct(next, Punct::LParen) => {
                     if in_type.is_some_and(|(_, m, _)| scope.is_some() && m.contains(name)) {
                         // A method of its struct's, `this.` left out.
-                        syms.push(member(K::Method, false));
+                        let mut o = member(K::Method, false);
+                        o.namespace = in_type.map_or(String::new(), |(n, _, _)| n.to_string());
+                        syms.push(o);
                         SemanticToken::at(t, T::Method, Modifiers::NONE)
                     } else {
                         let native = self.symbols.natives.contains(name);
@@ -568,7 +674,9 @@ impl<'a> Classifier<'a> {
                         (T::Variable, Modifiers::NONE)
                     } else if local.is_some() && in_type.is_some_and(|(_, m, _)| m.contains(name)) {
                         // A field of its struct's, `this.` left out.
-                        syms.push(member(K::Field, false));
+                        let mut o = member(K::Field, false);
+                        o.namespace = in_type.map_or(String::new(), |(n, _, _)| n.to_string());
+                        syms.push(o);
                         (T::Property, Modifiers::NONE)
                     } else if self.symbols.types.contains(name) || self.is_struct_like(name) || PRIMITIVES.contains(&name) {
                         type_use(syms, &mut reference);

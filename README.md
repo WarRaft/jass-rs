@@ -635,8 +635,14 @@ its own local scope, and so are its uses of them, above the declaration
 too (`initializer Init`), a scope's in a library seeing the library's;
 `public` ones, and any other, are the project's (as `name`: the
 `Scope_name` spelling isn't linked). A struct's (interface's, module's)
-fields and methods are members, matched by name as Zinc's are (what a
-value's struct is takes types); a name after `.` is one, and so is a
+fields and methods are members, each saying what it's of
+(`Occurrence::namespace`: a declaration its struct, a reference the
+type before its dot as the file tells it, a local's, a parameter's, a
+global's, a field's, `this`, the struct around for one alone; none after
+a call); the editor matches a member of the same struct, or one it
+extends (an interface's method and a struct's implementing it are one:
+`names::member_owner`, `related_owners`), and one whose type isn't told
+by name; a name after `.` is one, and so is a
 name a method uses without `this.` that its struct has: its own, its
 modules' (`implement`) and its parent's (`extends`), the ones the file
 declares. `requires A, optional B` (without commas, over lines) names

@@ -381,3 +381,14 @@ fn plain_jass_names_vjass_words() {
     let syms = symbols(src, Dialect::Jass);
     assert_eq!(of(&syms, "library"), [(2, K::Global, true, Scope::Project), (6, K::Global, false, Scope::Project)]);
 }
+
+/// A member's reference says what it's of: the type of what's before its
+/// dot (a local's, a parameter's, a global's, a field's, `this`), the
+/// struct around for one written alone; unknown (after a call): none.
+#[test]
+fn a_member_says_what_it_s_of() {
+    let src = "globals\n    B gb\nendglobals\nstruct A\n    integer path\n    B other\n    method m takes nothing returns nothing\n        set path = 1\n        set this.path = 2\n        set .path = 3\n        set other.path = 4\n    endmethod\nendstruct\nstruct B\n    integer path\nendstruct\nfunction F takes A a returns nothing\n    local B b\n    set a.path = 5\n    set b.path = 6\n    set gb.path = 7\n    set a.other.path = 8\n    set G().path = 9\nendfunction\n";
+    let syms = crate::symbols(src, crate::Dialect::VJass);
+    let owners: Vec<(usize, &str)> = syms.iter().filter(|o| o.name == "path" && !o.declaration).map(|o| (o.line, o.namespace.as_str())).collect();
+    assert_eq!(owners, [(8, "A"), (9, "A"), (10, "A"), (11, "B"), (19, "A"), (20, "B"), (21, "B"), (22, "B"), (23, "")]);
+}

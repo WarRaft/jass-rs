@@ -335,6 +335,48 @@ struct Scope<'a> {
     libraries: Vec<Declarations>,
 }
 
+/// The type (a struct, an interface, a module) that declares the member
+/// `name` as one of type `ty` has it: `ty` itself, a module it implements,
+/// up the structs it extends; `None` when none does.
+pub fn member_owner(d: &Declarations, ty: &str, name: &str) -> Option<String> {
+    let declares = |m: &Members| m.methods.contains(name) || m.fields.iter().any(|(f, _, _)| f == name) || m.statics.iter().any(|f| f == name);
+    let mut at = Some(ty.to_string());
+    let mut seen = 0;
+    while let Some(t) = at {
+        seen += 1;
+        if seen > 64 {
+            break;
+        }
+        let m = d.structs.get(&t).or_else(|| d.array_structs.get(&t)).or_else(|| d.modules.get(&t))?;
+        if declares(m) {
+            return Some(t);
+        }
+        if let Some(module) = m.implements.iter().find(|x| d.modules.get(*x).is_some_and(declares)) {
+            return Some(module.clone());
+        }
+        at = m.parent.clone();
+    }
+    None
+}
+
+/// Are two owners of a member ([`member_owner`]) the same member: the
+/// same type, or one extends the other (an interface's method and a
+/// struct's that implements it, a stub and its override)?
+pub fn related_owners(d: &Declarations, a: &str, b: &str) -> bool {
+    let up = |from: &str, to: &str| {
+        let mut at = Some(from.to_string());
+        for _ in 0..64 {
+            let Some(t) = at else { return false };
+            if t == to {
+                return true;
+            }
+            at = d.structs.get(&t).and_then(|m| m.parent.clone());
+        }
+        false
+    };
+    up(a, b) || up(b, a)
+}
+
 impl Scope<'_> {
     fn all(&self) -> impl Iterator<Item = &Declarations> {
         self.libraries.iter().rev().chain(std::iter::once(self.own)).chain(self.env.iter().copied())
