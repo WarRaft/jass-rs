@@ -442,3 +442,11 @@ fn an_overload_is_the_game_s_problem_alone() {
     assert_eq!(of(rule::FUNCTION_OVERLOAD), [3]);
     assert_eq!(of(rule::DUPLICATE_DECLARATION), [5]);
 }
+
+#[test]
+fn a_constant_key_needs_no_value() {
+    // JassHelper gives a `key` its value; any other constant needs one.
+    let p = crate::parse("globals\n    constant key K\n    constant integer N\nendglobals\n").unwrap();
+    let found: Vec<(usize, &str)> = crate::lint(&p).iter().filter(|d| d.rule == parser_rs::rule::CONSTANT_WITHOUT_VALUE).map(|d| (d.line, d.rule)).collect();
+    assert_eq!(found, [(3, parser_rs::rule::CONSTANT_WITHOUT_VALUE)]);
+}

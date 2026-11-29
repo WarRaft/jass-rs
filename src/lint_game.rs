@@ -137,7 +137,8 @@ fn variable(name: &str, type_name: &str, is_array: bool, has_value: bool, line: 
 fn global(g: &GlobalDecl, options: &Options, unset: &HashMap<&str, usize>, diags: &mut Vec<Diagnostic>) {
     let _ = options;
     variable(&g.name, &g.type_name, g.is_array, g.initializer.is_some(), g.line, diags);
-    if g.is_constant && g.initializer.is_none() {
+    // (A vJASS `key` is given its value by JassHelper: `constant key K`.)
+    if g.is_constant && g.initializer.is_none() && g.type_name != "key" {
         diags.push(Diagnostic::error(rule::CONSTANT_WITHOUT_VALUE, format!("the constant '{}' has no value", g.name), g.line));
     }
     let Some(value) = &g.initializer else { return };
