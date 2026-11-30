@@ -28,6 +28,7 @@ pub const STRICT_SPEC: LexSpec = LexSpec {
     // The game's strings and rawcodes: a line break is part of one; a
     // string's only escapes are `\\` and `\"`.
     jass_literals: true,
+    comment_to_lf: true,
     puncts: JASS_PUNCTS,
     ..LexSpec::BASE
 };

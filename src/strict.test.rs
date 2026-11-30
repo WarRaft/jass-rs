@@ -39,11 +39,12 @@ fn a_parse_error_is_at_its_file() {
     assert_eq!(said(&found), [(1, 3, "")], "{found:?}");
 }
 
-/// A lone carriage return ends a `//` comment, as it ends any line
-/// (`parser_rs::lines`): what follows it is code.
+/// A lone carriage return doesn't end a `//` comment, as the game reads
+/// it (Game.dll 1.26 read `0 // c\rset x = 5` as 0: wc3-run's
+/// tests/maps/literals); `\n` does. Between statements it's a line break.
 #[test]
-fn a_lone_carriage_return_ends_a_comment() {
-    let found = check(&[("x.j", "function f takes nothing returns nothing\r    // c\rreturn 1337\rendfunction\r")], &[]);
+fn a_lone_carriage_return_doesnt_end_a_comment() {
+    let found = check(&[("x.j", "function f takes nothing returns nothing\r    // c\rreturn 1337\nendfunction\r")], &[]);
     let errors: Vec<_> = found.iter().filter(|f| f.diagnostic.level == Level::Error).map(|f| (f.diagnostic.line, f.diagnostic.message.as_str())).collect();
-    assert!(errors.iter().any(|(l, m)| *l == 3 && m.contains("returns nothing")), "{errors:?}");
+    assert!(errors.is_empty(), "{errors:?}");
 }

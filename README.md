@@ -496,11 +496,12 @@ strict JASS reads them as pjass does, but for these, decided otherwise:
 - **The return bug** (pjass's `+rb`) was closed in 1.24: not read.
 - `%` is an operator (integers only; `modulo-operator`, off, for patches
   before 1.29). `\r\n`, `\n` and a lone carriage return each break a
-  line, in every dialect and everywhere, a `//` comment too
-  (`parser_rs::lines`). pjass ends a comment only at `\n` (its tests
-  `comment-strangeness.j`, `comments-only-end-in-lf.j`): taken for a
-  mistake of pjass's author, nothing shows the game reads so; what the
-  game does with a lone `\r` needs tests run in the game itself. A
+  line, in every dialect (`parser_rs::lines`), but a `//` comment goes on
+  past a lone `\r` to a `\n` (`comment_to_lf`), as pjass reads it (its
+  tests `comment-strangeness.j`, `comments-only-end-in-lf.j`) and as the
+  game does: Game.dll 1.26 read `0 // c\rset x = 5` as 0, `0\rset x = 5`
+  as 5 (wc3-run's `tests/maps/literals.sh`). A carriage return in a
+  string or a rawcode is a byte of it. A
   byte-order mark anywhere is whitespace; a NUL ends what
   the game reads: an error.
 
