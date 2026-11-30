@@ -45,10 +45,18 @@ fn strict_lint_reads_numbers_after_lone_carriage_returns() {
     assert!(overflow[0].1.starts_with("99999999999 "), "{overflow:?}");
 }
 
+/// As the game read them (wc3-run's tests/maps/literals, 1.26).
 #[test]
-fn real_fits_takes_any_text() {
-    assert!(real_fits("1.5"));
-    assert!(!real_fits("99999999999.0"));
-    assert!(real_fits("\rc"));
-    assert!(real_fits("ll"));
+fn reals_as_the_game_reads_them() {
+    assert_eq!(real_misread("1.5"), None);
+    assert_eq!(real_misread("\rc"), None);
+    assert_eq!(real_misread("ll"), None);
+    assert_eq!(real_misread("0.0000000001"), None);
+    assert_eq!(real_misread("1.00000000000000000001"), None);
+    assert_eq!(real_misread("2147483647.0"), None);
+    assert_eq!(real_misread("2147483648.0").as_deref(), Some("-2147483600"));
+    assert_eq!(real_misread("9999999999.0").as_deref(), Some("1410065400"));
+    assert_eq!(real_misread("3.14159265358979").as_deref(), Some("-1.4920541"));
+    assert_eq!(real_misread("0.1234567891").as_deref(), Some("0.8755394"));
+    assert_eq!(real_misread("4294967297.5").as_deref(), Some("1.5"));
 }

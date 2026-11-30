@@ -414,20 +414,27 @@ fn expression(e: &Expr, options: &Options, source: Option<&Source>, hashes: &mut
                 diags.push(d);
             }
         }
-        ExprKind::IntLiteral(v) if *v > i64::from(i32::MAX) => {
+        // `-2147483648`: the game reads 2147483648 as -2147483648 (32 bits,
+        // wrapping), and its negation is the same number: what's meant.
+        ExprKind::Unary(UnaryOp::Neg, x) if matches!(x.kind, ExprKind::IntLiteral(2_147_483_648)) => {
+            concat_seen.insert((x.span.start_line, x.span.start_col));
+        }
+        ExprKind::IntLiteral(v) if *v > i64::from(i32::MAX) && !concat_seen.contains(&(e.span.start_line, e.span.start_col)) => {
             let written = source.and_then(|src| src.text_at(e.span));
-            if written.is_some() {
-                diags.push(Diagnostic::warning(rule::NUMBER_OVERFLOW, format!("{} is more than an integer holds (2147483647): the game cuts it", written.unwrap_or_default()), line).at(e.span));
+            if let Some(w) = written {
+                let game = *v as u32 as i32;
+                diags.push(Diagnostic::warning(rule::NUMBER_OVERFLOW, format!("{w} is more than an integer holds (2147483647): the game reads it as {game} (32 bits, wrapping)"), line).at(e.span));
             }
         }
         ExprKind::RealLiteral(_) => {
             // World Editor's "default" of a sound's real (`war3map.w3s`:
-            // 2^32, `SetSoundPitch(s, 4294967296.0)`): as it writes it.
+            // 2^32, `SetSoundPitch(s, 4294967296.0)`): as it writes it
+            // (the game reads it as 0, and takes that as "the default").
             if let Some(t) = source.and_then(|src| src.text_at(e.span))
                 && t != "4294967296.0"
-                && !real_fits(t)
+                && let Some(game) = real_misread(t)
             {
-                diags.push(Diagnostic::warning(rule::NUMBER_OVERFLOW, format!("{t} has more digits than the game's parser holds: it cuts it"), line).at(e.span));
+                diags.push(Diagnostic::warning(rule::NUMBER_OVERFLOW, format!("{t} has more digits than the game's parser holds: it reads it as {game}"), line).at(e.span));
             }
         }
         _ => {}
@@ -521,29 +528,31 @@ pub fn hex_rawcode(bytes: &[u8]) -> String {
 
 /// Does a real literal fit the game's parser (pjass's `validate_real_lit`):
 /// its integer part and its fraction's digits in 32-bit integers?
-fn real_fits(text: &str) -> bool {
+/// What the game reads a real literal as, as its lexer does (Game.dll
+/// 1.26 +0x466690): the integer part's digits into a 32-bit integer and
+/// the fraction's into another, both wrapping, over 10 to the fraction's
+/// length (wrapping too): int + frac / 10^n. `None` when nothing wraps,
+/// or what it reads is what's written (to a float's precision).
+pub fn real_game_value(text: &str) -> Option<f64> {
     let (int, frac) = text.split_once('.').unwrap_or((text, ""));
-    // Not a number as written: not this rule's to judge.
     if !int.bytes().chain(frac.bytes()).all(|c| c.is_ascii_digit()) {
-        return true;
+        return None;
     }
-    let mut result: i32 = 0;
-    for c in int.bytes() {
-        let Some(r) = result.checked_mul(10).and_then(|r| r.checked_add(i32::from(c - b'0'))) else { return false };
-        result = r;
+    let digits = |s: &str| s.bytes().fold(0i32, |a, c| a.wrapping_mul(10).wrapping_add(i32::from(c - b'0')));
+    let pow = frac.bytes().fold(1i32, |a, _| a.wrapping_mul(10));
+    let (i, f) = (digits(int), digits(frac));
+    Some(f64::from(i) + if pow == 0 { f64::NAN } else { f64::from(f) / f64::from(pow) })
+}
+
+/// The value the game reads `text` as, when that's not what's written.
+fn real_misread(text: &str) -> Option<String> {
+    let game = real_game_value(text)?;
+    let meant: f64 = if text.starts_with('.') { format!("0{text}") } else { text.to_string() }.parse().ok()?;
+    let close = (game - meant).abs() <= 1e-6 * meant.abs().max(1.0);
+    if close {
+        return None;
     }
-    let (mut f, mut pow10, mut n): (i32, i32, usize) = (0, 1, 0);
-    for c in frac.bytes() {
-        n += 1;
-        let Some(next) = f.checked_mul(10).and_then(|r| r.checked_add(i32::from(c - b'0'))) else { return false };
-        f = next;
-        match pow10.checked_mul(10) {
-            Some(p) => pow10 = p,
-            None if f != 0 || n == 32 => return false,
-            None => {}
-        }
-    }
-    true
+    Some(if game.is_nan() { "nothing it can tell (10 to the fraction's length wraps to 0)".to_string() } else { format!("{}", game as f32) })
 }
 
 /// The bytes of the rawcode at `line`, `col` (columns of the text as it's

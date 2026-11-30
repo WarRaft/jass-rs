@@ -450,3 +450,17 @@ fn a_constant_key_needs_no_value() {
     let found: Vec<(usize, &str)> = crate::lint(&p).iter().filter(|d| d.rule == parser_rs::rule::CONSTANT_WITHOUT_VALUE).map(|d| (d.line, d.rule)).collect();
     assert_eq!(found, [(3, parser_rs::rule::CONSTANT_WITHOUT_VALUE)]);
 }
+
+/// `number-overflow`: an integer wraps in the game (32 bits, wc3-run's
+/// tests/maps/literals): the message says to what; `-2147483648` is what
+/// it means (2147483648 reads as -2147483648, negated the same).
+#[test]
+fn integer_overflow_says_what_the_game_reads() {
+    let src = "function F takes nothing returns nothing\n    local integer a = 2147483648\n    local integer b = -2147483648\n    local integer c = 99999999999\n    local integer d = 0x100000000\nendfunction\n";
+    let p = crate::parse(src).unwrap();
+    let d: Vec<(usize, String)> = lint_with(&p, &Options { source: Some(src), ..Default::default() }).into_iter().filter(|d| d.rule == rule::NUMBER_OVERFLOW).map(|d| (d.line, d.message)).collect();
+    assert_eq!(d.iter().map(|x| x.0).collect::<Vec<_>>(), [2, 4, 5], "{d:?}");
+    assert!(d[0].1.contains("reads it as -2147483648"), "{d:?}");
+    assert!(d[1].1.contains("reads it as 1215752191"), "{d:?}");
+    assert!(d[2].1.contains("reads it as 0"), "{d:?}");
+}

@@ -505,9 +505,15 @@ strict JASS reads them as pjass does, but for these, decided otherwise:
   the game reads: an error.
 
 `lint::Options` gives the rules what's beyond the program: its source
-(`number-overflow` reads how a number is written, World Editor's
+(`number-overflow` reads how a number is written and says what the game
+reads instead, as its lexer does (Game.dll 1.26 +0x466330 ..., checked by
+wc3-run's `tests/maps/literals`): an integer wraps at 32 bits
+(`2147483648` is -2147483648, so `-2147483648` is what it means, no
+warning); a real's integer part, its fraction's digits and 10 to their
+count are each a 32-bit integer, wrapping, int + frac / 10^n
+(`3.14159265358979` is -1.492, `2147483648.0` -2147483648); World Editor's
 `4294967296.0` aside: `war3map.w3s`'s "default" of a sound's real, 2^32,
-as it writes `SetSoundPitch`; `unsafe-rawcode` a
+as it writes `SetSoundPitch` (the game reads 0); `unsafe-rawcode` a
 rawcode's characters) and the string limits (`long-string`: 1023 bytes a
 literal, 4092 a concatenation of literals; `[jass] string_limit` and
 `concat_limit` in a project, 0 for none).

@@ -18,6 +18,7 @@ pub const STRICT_SPEC: LexSpec = LexSpec {
         leading_dot: true,
         trailing_dot: true,
         leading_zero_octal: true,
+        wrapping_ints: true,
         dollar_hex: true,
         ..LexSpec::BASE.numbers
     },
