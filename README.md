@@ -744,6 +744,62 @@ The VS Code extension honours each file's header as well. See the
 [`parser-rs` design notes](../parser-rs/README.md#4-embedded-languages-one-token-then-hand-over-control)
 for how embedding works in general.
 
+## Doc comments (`doc`)
+
+A declaration's doc comment, in [jassdoc](https://github.com/lep/jassdoc)'s
+format, says what its arguments **mean**, so the editor helps where
+they're written (an object's id checked against the object data, a
+color picked, a file or a frame linked); for the game's natives and a
+map's own functions alike. (It was the crate `native-rs`; the natives'
+descriptions themselves will be posts on warraft.org.)
+
+The comment is the `/** ... */` block right above a declaration (vJASS,
+cJass, jassdoc's files), or its `//` lines (plain JASS has no block
+comments; a `//!` directive or a rule such as `//=====` above ends them).
+Javadoc's leading `*` on each line is taken off.
+
+```jass
+/**
+Creates a unit.
+
+@param id The owner.
+@param unitid @rawcode unit The unit's type.
+@color red green blue alpha
+@note Fails for a building on a bad spot.
+@async
+@patch 1.00
+*/
+native CreateUnit takes player id, integer unitid, real x, real y, real face returns unit
+```
+
+The description runs to the first line starting with a tag; a tag's text
+runs to the next tag. jassdoc's tags: `@param name text`, `@note`, `@bug`,
+`@patch`, `@async`, `@pure`, `@event`; any other is kept with its text.
+
+### What an argument means
+
+Written in its `@param`, the rest of the text staying its description:
+
+| Tag | Means |
+|-----|-------|
+| `@rawcode unit` | an object's id of that kind: `unit`, `item`, `ability`, `buff`, `upgrade`, `destructable`, `doodad`; several with `\|` (`unit\|item`); none for any object |
+| `@file` | a path to a file |
+| `@frame` | a frame's name (a frame definition's, FDF) |
+| `@frametype` | a frame's type (`BACKDROP`, `TEXT` ...) |
+
+And for the arguments together: `@color red green blue alpha` (alpha may be
+left out), the arguments that make a color, each 0-255.
+
+### API
+
+- `doc::comment_above(src, line)`: the doc comment of the declaration on `line`;
+- `doc::parse(text)`: a `Doc` (description, params with their `Meaning`, colors,
+  tags); `Doc::markdown` for a hover; `Doc::meaning(name)`.
+
+`examples/jassdoc.rs` reads every declaration of jassdoc's files
+(`JASSDOC=<its folder>`): all 3031 of `common.j`, `Blizzard.j`,
+`common.ai` read, every `@param` naming an argument.
+
 ## Formatting
 
 `format::format(src, dialect, unit, lines)`: each line moved left or right
