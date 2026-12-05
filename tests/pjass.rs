@@ -114,7 +114,7 @@ fn pjass_tests() {
         }
         let found = problems(&text);
         let failed = if name.contains("/flags/") && !flags.is_empty() {
-            found.iter().any(|(_, r, _)| flags.contains(r) || *r == "" || jass_rs::strict::in_strict_group(r))
+            found.iter().any(|(_, r, _)| flags.contains(r) || r.is_empty() || jass_rs::strict::in_strict_group(r))
                 || found.iter().any(|(l, r, _)| *l == Level::Error && !r.is_empty() && *r != "unused-local")
         } else {
             found.iter().any(|(l, _, _)| *l == Level::Error)

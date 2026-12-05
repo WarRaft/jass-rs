@@ -156,6 +156,7 @@ impl FunctionScope {
 /// field's (`a.b`, `b` of `a`'s type; `b` alone in a method, its struct's
 /// field); an element (`a[i]`) its array's. `None` past that (a call's
 /// value).
+#[allow(clippy::too_many_arguments)]
 fn type_at(toks: &[Token], j: usize, current: Option<&str>, scope: Option<&FunctionScope>, globals: &HashMap<String, String>, fields: &HashMap<(String, String), String>, structs: &dyn Fn(&str) -> bool, depth: usize) -> Option<String> {
     if depth > 16 {
         return None;

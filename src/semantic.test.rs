@@ -412,7 +412,7 @@ fn a_public_name_and_its_spelling_outside() {
 #[test]
 fn a_module_sees_its_struct_s_members() {
     let src = "module M\n    method m takes nothing returns nothing\n        set count = 1\n        call step()\n        set gone = 2\n    endmethod\nendmodule\nstruct S\n    integer count\n    implement M\nendstruct\n";
-    let kind = |syms: &[Occurrence], n: &str| syms.iter().find(|o| o.name == n && !o.declaration).map(|o| o.scope.clone());
+    let kind = |syms: &[Occurrence], n: &str| syms.iter().find(|o| o.name == n && !o.declaration).map(|o| o.scope);
     let syms = crate::symbols(src, crate::Dialect::VJass);
     assert_eq!(kind(&syms, "count"), Some(Scope::Member));
     assert_eq!(kind(&syms, "step"), Some(Scope::Project));
