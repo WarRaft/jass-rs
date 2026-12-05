@@ -509,7 +509,7 @@ fn jasshelpers_preprocessor_blocks_arent_code_of_their_place() {
     let p = Parser::parse_str_with(src, Dialect::VJass).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
     assert_eq!(p.items.len(), 1, "{:?}", p.items);
     // Plain JASS: lines starting `//` are comments, and the rest isn't JASS.
-    assert!(Parser::parse_str_with(src, Dialect::Jass).is_err());
+    assert!(Parser::parse_str_with(src, Dialect::JassVm).is_err());
     // Highlighted as comments, the directives as macros.
     let tokens = crate::semantic::semantic_tokens_with(src, Dialect::VJass);
     assert!(tokens.iter().any(|t| t.line == 2 && t.ty == parser_rs::SemanticType::Comment), "{tokens:?}");
@@ -623,7 +623,7 @@ fn vjass_as_real_libraries_write_it() {
     assert!(matches!(&f.body[0], Stmt::Debug { stmt, .. } if matches!(&**stmt, Stmt::If { else_branch: Some(_), .. })), "{:?}", f.body);
 }
 
-/// Extended JASS (the default) reads `!`, `&&`, `||` as `not`, `and`,
+/// jass-vm (the default) reads `!`, `&&`, `||` as `not`, `and`,
 /// `or`, precedence included; vJASS is built on it; strict JASS, the
 /// game's, doesn't read them.
 #[test]
@@ -633,7 +633,7 @@ fn extended_jass_operators_are_the_games() {
         TopLevel::Function(f) => f.body[0].clone(),
         other => panic!("{other:?}"),
     };
-    for d in [Dialect::Jass, Dialect::VJass] {
+    for d in [Dialect::JassVm, Dialect::VJass] {
         assert_eq!(ret(&body("!a && b || !!a"), d), ret(&body("not a and b or not not a"), Dialect::Strict));
         assert_eq!(ret(&body("!(a == b) != b"), d), ret(&body("not (a == b) != b"), Dialect::Strict));
     }
@@ -643,12 +643,12 @@ fn extended_jass_operators_are_the_games() {
     assert!(crate::parse(&body("!a")).is_err(), "jass_rs::parse is strict");
 }
 
-/// `set x += v`, `set x -= v`: in extended JASS and vJASS (members too),
+/// `set x += v`, `set x -= v`: in jass-vm and vJASS (members too),
 /// not in strict.
 #[test]
 fn extended_jass_compound_assignments() {
     let src = "function F takes nothing returns nothing\n    local integer array xs\n    set xs[1] += 2\n    set xs[1] -= 3\n    xs[1] += 4\nendfunction\n";
-    let TopLevel::Function(f) = &Parser::parse_str_with(src, Dialect::Jass).unwrap().items[0] else { panic!() };
+    let TopLevel::Function(f) = &Parser::parse_str_with(src, Dialect::JassVm).unwrap().items[0] else { panic!() };
     let ops: Vec<_> = f.body.iter().filter_map(|s| match s {
         Stmt::Set { name, op, keyword, .. } => Some((name.as_str(), *op, *keyword)),
         _ => None,
@@ -662,25 +662,25 @@ fn extended_jass_compound_assignments() {
     assert!(rendered.contains("op: Some(Add)") && rendered.contains("op: Some(Sub)"), "{rendered}");
 }
 
-/// A line break: in extended JASS anywhere it can be read one way only
+/// A line break: in jass-vm anywhere it can be read one way only
 /// (inside a statement that can't have ended); in strict JASS, the game's,
 /// it ends a declaration or a statement, and stands only in a string or a
 /// rawcode (both dialects read those so).
 #[test]
 fn line_breaks_extended_and_strict() {
     let split = "function F takes boolean a, boolean b\n    returns nothing\n    if\n    a\n    and\n    b\n    then\n        call F(\n            a,\n            b)\n    endif\nendfunction\n";
-    assert!(Parser::parse_str_with(split, Dialect::Jass).is_ok());
+    assert!(Parser::parse_str_with(split, Dialect::JassVm).is_ok());
     let e = Parser::parse_str_with(split, Dialect::Strict).unwrap_err();
     assert_eq!((e.line, e.col), (2, 5), "{}", e.message);
     assert!(e.message.contains("a line break inside a statement"), "{}", e.message);
     // One statement a line in strict JASS.
     let one_line = "function F takes nothing returns nothing\n    if true then\n        call F()\n    endif\n    if true then call F() endif\nendfunction\n";
-    assert!(Parser::parse_str_with(one_line, Dialect::Jass).is_ok());
+    assert!(Parser::parse_str_with(one_line, Dialect::JassVm).is_ok());
     let e = Parser::parse_str_with(one_line, Dialect::Strict).unwrap_err();
     assert!(e.line == 5 && e.message.contains("a second statement on the line"), "{}: {}", e.line, e.message);
     // A string and a rawcode may hold a line break, in either.
     let literals = "globals\n    string s = \"a\nb\"\n    integer r = 'ab\nc'\nendglobals\nfunction F takes nothing returns nothing\nendfunction\n";
-    for d in [Dialect::Strict, Dialect::Jass] {
+    for d in [Dialect::Strict, Dialect::JassVm] {
         let p = Parser::parse_str_with(literals, d).unwrap_or_else(|e| panic!("{d:?}: {}: {}", e.line, e.message));
         let TopLevel::Globals(g) = &p.items[0] else { panic!() };
         assert_eq!(g[0].initializer.as_ref().map(|e| e.kind.clone()), Some(ExprKind::StringLiteral("a\nb".into())));
@@ -688,7 +688,7 @@ fn line_breaks_extended_and_strict() {
     }
     // `return`'s value starts on its line: the next line is a statement.
     let ret = "function G takes nothing returns nothing\nendfunction\nfunction F takes nothing returns nothing\n    return\n    G()\nendfunction\n";
-    let TopLevel::Function(f) = &Parser::parse_str_with(ret, Dialect::Jass).unwrap().items[1] else { panic!() };
+    let TopLevel::Function(f) = &Parser::parse_str_with(ret, Dialect::JassVm).unwrap().items[1] else { panic!() };
     assert!(matches!(f.body[..], [Stmt::Return { value: None, .. }, Stmt::Call { .. }]), "{:?}", f.body);
 }
 

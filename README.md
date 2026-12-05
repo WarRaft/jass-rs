@@ -6,7 +6,7 @@ built for WC3 modding tools. Language-agnostic pieces come from the shared
 the token stream, diagnostics, tree renderers and the HTML AST viewer.
 
 - [The JASS language](#the-jass-language) — a syntax reference to build on
-- [Strict and extended JASS](#strict-and-extended-jass) — the game's JASS and ours
+- [Strict JASS and jass-vm](#strict-jass-and-jass-vm) — the game's JASS and ours
 - [Parser status](#parser-status) — what `jass-rs` handles today
 - [CLI](#cli) · [Tests](#tests)
 
@@ -27,7 +27,7 @@ delimited by keyword pairs, not braces.
 
 | element      | syntax                                                                                        |
 |--------------|-----------------------------------------------------------------------------------------------|
-| line breaks  | **significant** (strict JASS): a declaration or statement is one line and ends at its end; no `;`; a line break stands nowhere else but in a string or a rawcode. Extended JASS: anywhere it reads one way only (see below) |
+| line breaks  | **significant** (strict JASS): a declaration or statement is one line and ends at its end; no `;`; a line break stands nowhere else but in a string or a rawcode. jass-vm: anywhere it reads one way only (see below) |
 | comments     | `// to end of line` only (no block comments in plain JASS; vJASS adds `/* */`)                |
 | identifiers  | a letter, then letters/digits/`_`, not ending in `_`: `[A-Za-z]([A-Za-z0-9_]*[A-Za-z0-9])?`   |
 | case         | everything is case-sensitive, keywords included                                               |
@@ -88,10 +88,10 @@ constant native GetTriggerUnit takes nothing returns unit
 The grammar above is what the game reads. Source files here are built
 into it, so the top level is more relaxed. Each relaxation that the game
 itself would reject is reported by a rule in the lint group `strict`,
-off by default in extended JASS (a project that wants its sources as the
+off by default in jass-vm (a project that wants its sources as the
 game's turns it on with `strict=error` in `[lint]` of `wc3.bni`), and
 always errors in strict JASS (see
-[Strict and extended JASS](#strict-and-extended-jass)).
+[Strict JASS and jass-vm](#strict-jass-and-jass-vm)).
 
 - **`takes` and `returns` may be left out** of a `function` or `native`:
   left out, they mean `takes nothing` and `returns nothing`. Either one
@@ -224,8 +224,8 @@ function: outside debug mode it isn't there, so an `exitwhen` or
 | 6                       | `*` `/` `%` (integer `/` truncates; `%` integers only) |
 | 7                       | unary `-`, `+`, `not`                           |
 
-Extended JASS (the default, see
-[Strict and extended JASS](#strict-and-extended-jass)) also has `!` for
+jass-vm (the default, see
+[Strict JASS and jass-vm](#strict-jass-and-jass-vm)) also has `!` for
 `not`, `&&` for `and` and `||` for `or`, at the same precedence, and
 `set x += v`, `set x -= v`.
 
@@ -353,7 +353,7 @@ function or `S.m`): `TopLevel::Hook`.
 
 ---
 
-## Strict and extended JASS
+## Strict JASS and jass-vm
 
 `Dialect` is chosen by the language sections of `wc3.bni` and a file's
 header (`[jass] strict`, `[vjass] enable`, `// @vjass.enable=0`); cJass's
@@ -363,7 +363,7 @@ features (planned) are switches over any dialect: see the
 Two tasks need two readings. A map that's built must run, so what the
 game would reject has to be found in it; and the sources a map is built
 of are written as their authors prefer. Here **the build is the main
-tool**: sources are written in extended JASS (or vJASS, Zinc ...), the
+tool**: sources are written in jass-vm (or vJASS, Zinc ...), the
 build makes the map's `war3map.j`, and that `war3map.j` goes through
 strict JASS, to catch **the build's own mistakes**.
 
@@ -395,22 +395,24 @@ toolchain reads and the game doesn't.
   and not part of it. The CLI's `--strict` and `wc3-mcp`'s `code_check`
   (`strict`) are it. Order matters: the game knows a function only from
   its declaration down (`call-before-declaration`).
-- **Extended** (`Dialect::Jass`, `vjass.enable=0`): strict JASS and what no
-  strict program can mean otherwise. The rule: **no strict JASS can be
-  written that extended JASS breaks or reads another way.** Each program
-  the game reads, extended JASS reads the same; an addition only gives
-  a meaning to what strict JASS rejects. A build writes the additions
-  as the game's JASS.
+- **jass-vm** (`Dialect::JassVm`, `vjass.enable=0`): our JASS, named
+  as the VM that runs it (`jass-vm`, wc3-run's): strict JASS and what no
+  strict program can mean otherwise (it was called "extended JASS").
+  The rule: **no valid JASS of the game's can be written that jass-vm
+  doesn't read, or reads another way.** Each program the game reads,
+  jass-vm reads the same; an addition only gives a meaning to what
+  strict JASS rejects. A build writes the additions as the game's JASS
+  (or as jass-vm's bytecode, `war3map.jvm`).
 
 So a new word can never be an addition: `integer scope = 1` is strict
 JASS, and a keyword `scope` would break it (it does break vJASS, which
 is why vJASS is a dialect a file opts into, not the default). A new
 operator can be: `boolean b = !a` is an error in strict JASS, so nothing
-the game reads changes when extended JASS reads it as `boolean b = not a`.
+the game reads changes when jass-vm reads it as `boolean b = not a`.
 
-Extended JASS's additions (vJASS has them too, being built on it):
+jass-vm's additions (vJASS has them too, being built on it):
 
-| extended          | strict                | notes                                             |
+| jass-vm           | strict                | notes                                             |
 |-------------------|-----------------------|---------------------------------------------------|
 | `!a`              | `not a`               | `!=` stays the comparison                         |
 | `a && b`          | `a and b`             | `and`'s precedence: looser than `or`              |
@@ -427,7 +429,7 @@ parser records where a line may start (a declaration, a statement, a
 block's end) and, in strict JASS, checks every token against that once
 the program is read: one starting a line elsewhere is "a line break
 inside a statement", one at such a place not starting its line "a second
-statement on the line". Extended JASS reads a line break anywhere it
+statement on the line". jass-vm reads a line break anywhere it
 can only mean one thing, inside what can't have ended yet:
 
 ```jass
@@ -446,7 +448,7 @@ Two places can be read two ways, and a line break ends the statement
 there: `return`'s value starts on its line (the next line's `G()` is a
 statement of its own), and in vJASS a `.` starting a line starts a
 statement (`.x = 1`, a member of `this`), not a member of the line above.
-Statements may share a line in extended JASS (`if a then call F() endif`).
+Statements may share a line in jass-vm (`if a then call F() endif`).
 
 `&&` and `||` keep JASS's precedence, not C's: they are only other
 spellings of `and` and `or`, so mixing spellings never changes a
@@ -475,7 +477,7 @@ strict JASS reads them as pjass does, but for these, decided otherwise:
   beginner should see it: `shadowed-name`, a warning. A type named after
   a parameter or a local of its name hid it, or a global named as a
   type, the game can't read: `hidden-type` too. A build renames every parameter and local named as a global, a
-  function, a type or `alias` (`x__l`), as extended JASS lets any name be
+  function, a type or `alias` (`x__l`), as jass-vm lets any name be
   hidden and inlining mustn't have a local take a global's place.
 - **Parameters and locals of one name** are legal (`takes real B,
   integer B, integer B` and `local integer B` ... `local string B`; pjass
@@ -693,8 +695,8 @@ so a project can mix plain JASS, vJASS and strict JASS:
 
 | settings                       | dialect                                                         |
 |--------------------------------|-----------------------------------------------------------------|
-| *(none)*                       | **vJASS** (the default: vJASS is the standard): extended JASS, vJASS keywords, `/* */` comments, embedded Zinc |
-| `vjass.enable=0`               | **extended JASS**: `library` is a name, `//! zinc` a comment    |
+| *(none)*                       | **vJASS** (the default: vJASS is the standard): jass-vm, vJASS keywords, `/* */` comments, embedded Zinc |
+| `vjass.enable=0`               | **jass-vm**: `library` is a name, `//! zinc` a comment    |
 | `jass.strict=1`                | **strict JASS**: exactly the game's (compiled code)             |
 | `jass.enable=0`                | not read (`Dialect::of` is `None`)                              |
 

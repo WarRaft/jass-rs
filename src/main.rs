@@ -94,7 +94,7 @@ fn main() -> ExitCode {
             "--ast" => mode = Mode::Ast,
             "--dot" => mode = Mode::Dot,
             "--html" => mode = Mode::Html,
-            "--jass" => dialect = Some(Dialect::Jass),
+            "--jass" => dialect = Some(Dialect::JassVm),
             "--vjass" => dialect = Some(Dialect::VJass),
             "-h" | "--help" => {
                 usage();

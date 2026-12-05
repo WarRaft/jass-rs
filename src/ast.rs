@@ -299,7 +299,7 @@ pub enum Stmt {
     Set {
         name: String,
         index: Option<Expr>,
-        /// Extended JASS: `Some(Add)` for `+=`, `Some(Sub)` for `-=`; the
+        /// jass-vm: `Some(Add)` for `+=`, `Some(Sub)` for `-=`; the
         /// value is then what's added to (taken from) the target.
         op: Option<BinOp>,
         value: Expr,

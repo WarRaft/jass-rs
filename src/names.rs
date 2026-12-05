@@ -69,7 +69,7 @@ pub struct Global {
 pub struct Declarations {
     /// Each function's first declaration.
     pub functions: HashMap<String, Signature>,
-    /// Extended JASS: every function of a name, its overloads (one of a
+    /// jass-vm: every function of a name, its overloads (one of a
     /// name: itself), in the order declared, none twice with the same
     /// parameters.
     pub overloads: HashMap<String, Vec<Signature>>,
@@ -629,7 +629,7 @@ pub fn overload_name(name: &str, params: &[String]) -> String {
 }
 
 /// `program` with its overloads named apart for the game, which has none
-/// (extended JASS's, as AngelScript's): each function of a name more than
+/// (jass-vm's, as AngelScript's): each function of a name more than
 /// one has (with `env`) named [`overload_name`], each call of one named as
 /// the overload it calls ([`resolve_calls`]). A program without them is
 /// left as it is.
@@ -781,7 +781,7 @@ fn rename_expr(e: &mut Expr, overloaded: &HashSet<String>, calls: &Calls) {
     }
 }
 
-/// Each call of an overloaded function in `program` (extended JASS): its
+/// Each call of an overloaded function in `program` (jass-vm): its
 /// span, the function's name, and the parameters of the overload it calls,
 /// as [`check`] chooses it (what a build names it by).
 pub fn resolve_calls(program: &Program, env: &[&Declarations]) -> Vec<(Span, String, Vec<String>)> {

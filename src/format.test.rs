@@ -49,14 +49,14 @@ function F takes nothing returns nothing
     endloop
 endfunction
 ";
-    assert_eq!(fmt(src, Dialect::Jass), want);
+    assert_eq!(fmt(src, Dialect::JassVm), want);
 }
 
 #[test]
 fn a_string_going_on_stays() {
     let src = "function F takes nothing returns nothing\ncall BJDebugMsg(\"a\n  b\")\nendfunction\n";
     assert_eq!(
-        fmt(src, Dialect::Jass),
+        fmt(src, Dialect::JassVm),
         "function F takes nothing returns nothing\n    call BJDebugMsg(\"a\n  b\")\nendfunction\n"
     );
 }
@@ -117,7 +117,7 @@ endlibrary
 #[test]
 fn library_is_a_name_in_plain_jass() {
     let src = "function library takes nothing returns nothing\nendfunction\n";
-    assert_eq!(fmt(src, Dialect::Jass), src);
+    assert_eq!(fmt(src, Dialect::JassVm), src);
 }
 
 #[test]
@@ -170,7 +170,7 @@ endlibrary
 
 #[test]
 fn an_unclosed_block_and_a_stray_end() {
-    assert_eq!(fmt("endif\nfunction F\ncall X()\n", Dialect::Jass), "endif\nfunction F\n    call X()\n");
+    assert_eq!(fmt("endif\nfunction F\ncall X()\n", Dialect::JassVm), "endif\nfunction F\n    call X()\n");
 }
 
 #[test]

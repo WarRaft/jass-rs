@@ -98,7 +98,7 @@ fn still_highlights_unparsable_code() {
 
 #[test]
 fn encodes_for_the_editor() {
-    let data = encoded_semantic_tokens("set x = 1", Dialect::Jass);
+    let data = encoded_semantic_tokens("set x = 1", Dialect::JassVm);
     // set (keyword), x (variable+modification), = (operator), 1 (number)
     assert_eq!(data.len(), 4 * 5);
     assert_eq!(&data[..5], &[0, 0, 3, T::Keyword.index(), 0]);
@@ -119,7 +119,7 @@ fn classifies_top_level_globals() {
 
 /// Every occurrence of `name` as (line, kind, declaration, scope).
 fn occurrences(name: &str) -> Vec<(usize, K, bool, Scope)> {
-    symbols(SRC, Dialect::Jass)
+    symbols(SRC, Dialect::JassVm)
         .into_iter()
         .filter(|o| o.name == name)
         .map(|o| (o.line, o.kind, o.declaration, o.scope))
@@ -158,7 +158,7 @@ fn primitive_types_are_not_symbols() {
 
 #[test]
 fn symbols_carry_exact_columns() {
-    let syms = symbols(SRC, Dialect::Jass);
+    let syms = symbols(SRC, Dialect::JassVm);
     let sum = syms.iter().find(|o| o.name == "Sum" && o.declaration).unwrap();
     assert_eq!((sum.line, sum.col, sum.end_col), (7, 10, 13));
     assert!(sum.covers(7, 13) && !sum.covers(7, 14));
@@ -166,7 +166,7 @@ fn symbols_carry_exact_columns() {
 
 #[test]
 fn half_typed_code_is_still_indexed() {
-    let syms = symbols("function F takes integer x returns\n    set x = Foo(", Dialect::Jass);
+    let syms = symbols("function F takes integer x returns\n    set x = Foo(", Dialect::JassVm);
     let names: Vec<_> = syms.iter().map(|o| (o.name.as_str(), o.declaration)).collect();
     assert_eq!(names, vec![("F", true), ("x", true), ("x", false), ("Foo", false)]);
 }
@@ -197,7 +197,7 @@ endfunction
 #[test]
 fn functions_without_takes_or_returns_are_indexed() {
     let src = "function F\n    local integer x = 1\n    call G(x)\nendfunction\nfunction G takes integer a\n    set a = a + 1\nendfunction\n";
-    let syms: Vec<_> = symbols(src, Dialect::Jass)
+    let syms: Vec<_> = symbols(src, Dialect::JassVm)
         .into_iter()
         .map(|o| (o.name, o.line, o.kind, o.declaration, o.scope))
         .collect();
@@ -378,7 +378,7 @@ fn vjass_highlighting() {
 fn plain_jass_names_vjass_words() {
     // In plain JASS `library` and `struct` are names: nothing changes.
     let src = "globals\n    integer library = 1\n    integer struct = 2\nendglobals\nfunction F takes nothing returns nothing\n    set library = struct\nendfunction\n";
-    let syms = symbols(src, Dialect::Jass);
+    let syms = symbols(src, Dialect::JassVm);
     assert_eq!(of(&syms, "library"), [(2, K::Global, true, Scope::Project), (6, K::Global, false, Scope::Project)]);
 }
 

@@ -187,7 +187,7 @@ fn check_duplicate_top_level_names(program: &Program, diags: &mut Vec<Diagnostic
             continue;
         }
         // Another function of the name with other parameters: an overload
-        // (extended JASS's; the game has none, `function-overload`).
+        // (jass-vm's; the game has none, `function-overload`).
         let params = |i: &TopLevel| match i {
             TopLevel::Function(f) => Some(f.sig.params.iter().map(|p| p.type_name.clone()).collect::<Vec<_>>()),
             _ => None,
@@ -224,7 +224,7 @@ fn check_duplicate_top_level_names(program: &Program, diags: &mut Vec<Diagnostic
 /// from its declaration down, so a call of one, or `function X`, above it
 /// doesn't read; a function calling itself does. The top level only:
 /// vJASS's libraries and structs are ordered by JassHelper, and a build
-/// orders the functions of extended JASS.
+/// orders the functions of jass-vm.
 fn check_calls_before_declarations(program: &Program, diags: &mut Vec<Diagnostic>) {
     let mut declared: HashMap<&str, (usize, usize)> = HashMap::new();
     for (i, item) in program.items.iter().enumerate() {

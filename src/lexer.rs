@@ -1,9 +1,9 @@
 use crate::token::{JASS_KEYWORDS, Token, VJASS_KEYWORDS};
 use parser_rs::{EmbedSpec, LexSpec, NumberSpec, ParseError, Punct};
 
-/// Extended JASS's lexical rules for the shared [`parser_rs::lexer`]: `//`
-/// comments only, rawcodes, JASS's small operator set and the extended
-/// one's (`!`, `&&`, `||`, `+=`, `-=`; see [`Dialect::Jass`]).
+/// jass-vm's lexical rules for the shared [`parser_rs::lexer`]: `//`
+/// comments only, rawcodes, JASS's small operator set and jass-vm's
+/// own (`!`, `&&`, `||`, `+=`, `-=`; see [`Dialect::JassVm`]).
 pub const SPEC: LexSpec = LexSpec {
     puncts: EXTENDED_PUNCTS,
     ..STRICT_SPEC
@@ -53,7 +53,7 @@ const JASS_PUNCTS: &[Punct] = &[
     Punct::Comma,
 ];
 
-/// Extended JASS's: the game's, and `!` (`not`), `&&` (`and`), `||`
+/// jass-vm's: the game's, and `!` (`not`), `&&` (`and`), `||`
 /// (`or`), `+=` and `-=` (in `set`). No program of the game's reads
 /// otherwise with them.
 const EXTENDED_PUNCTS: &[Punct] = &[
@@ -81,7 +81,7 @@ const EXTENDED_PUNCTS: &[Punct] = &[
     Punct::MinusAssign,
 ];
 
-/// vJASS's: extended JASS's and `.` (members).
+/// vJASS's: jass-vm's and `.` (members).
 const VJASS_PUNCTS: &[Punct] = &[
     Punct::Plus,
     Punct::Minus,
@@ -176,12 +176,14 @@ pub const VJASS_SPEC: LexSpec = LexSpec {
 /// default ([`Dialect::detect`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Dialect {
-    /// Extended JASS, the default: plain JASS (`//! zinc` is just a
-    /// comment, `library` is a name) and what no program of the game's can
-    /// mean otherwise: `!` for `not`, `&&` for `and`, `||` for `or`,
-    /// `set x += e` and `set x -= e`. A build writes them as the game's.
+    /// jass-vm, our JASS and the default: the game's JASS (`//! zinc` is
+    /// just a comment, `library` is a name) and what no program of the
+    /// game's can mean otherwise: `!` for `not`, `&&` for `and`, `||` for
+    /// `or`, `set x += e` and `set x -= e` ... No valid program of the
+    /// game's can be written that jass-vm doesn't read, or reads another
+    /// way. A build writes it as the game's (or as jass-vm's bytecode).
     #[default]
-    Jass,
+    JassVm,
     /// Strict JASS: exactly what the game reads, for checking compiled
     /// code (a built `war3map.j`, the game's own scripts).
     Strict,
@@ -193,7 +195,7 @@ impl Dialect {
     /// The dialect of a JASS file with `settings` (its project's, its
     /// header's over them: `parser_rs::settings`): strict JASS when
     /// `jass.strict=1`, else vJASS when it's on (the default), else
-    /// extended JASS; `None` when JASS is off (`jass.enable=0`: the file
+    /// jass-vm; `None` when JASS is off (`jass.enable=0`: the file
     /// isn't read).
     pub fn of(settings: &parser_rs::settings::Settings) -> Option<Dialect> {
         if !settings.jass {
@@ -204,7 +206,7 @@ impl Dialect {
         } else if settings.vjass_on() {
             Dialect::VJass
         } else {
-            Dialect::Jass
+            Dialect::JassVm
         })
     }
 
@@ -219,11 +221,11 @@ impl Dialect {
         Dialect::of(&settings).expect("JASS on")
     }
 
-    /// The dialect named `name` (case-insensitive): `jass`, `strict` or
-    /// `vjass`.
+    /// The dialect named `name` (case-insensitive): `jass-vm`, `strict`
+    /// or `vjass`.
     pub fn from_name(name: &str) -> Option<Dialect> {
         match name.to_ascii_lowercase().as_str() {
-            "jass" => Some(Dialect::Jass),
+            "jass-vm" => Some(Dialect::JassVm),
             "strict" => Some(Dialect::Strict),
             "vjass" => Some(Dialect::VJass),
             _ => None,
@@ -232,7 +234,7 @@ impl Dialect {
 
     pub fn name(self) -> &'static str {
         match self {
-            Dialect::Jass => "jass",
+            Dialect::JassVm => "jass-vm",
             Dialect::Strict => "strict",
             Dialect::VJass => "vjass",
         }
@@ -240,7 +242,7 @@ impl Dialect {
 
     pub fn spec(self) -> &'static LexSpec {
         match self {
-            Dialect::Jass => &SPEC,
+            Dialect::JassVm => &SPEC,
             Dialect::Strict => &STRICT_SPEC,
             Dialect::VJass => &VJASS_SPEC,
         }
@@ -251,7 +253,7 @@ pub struct Lexer;
 
 impl Lexer {
     pub fn tokenize(src: &str) -> Result<Vec<Token>, ParseError> {
-        Lexer::tokenize_with(src, Dialect::Jass)
+        Lexer::tokenize_with(src, Dialect::JassVm)
     }
 
     pub fn tokenize_with(src: &str, dialect: Dialect) -> Result<Vec<Token>, ParseError> {

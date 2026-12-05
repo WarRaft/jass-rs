@@ -36,7 +36,7 @@ fn the_file_header_selects_the_dialect() {
     // vJASS by default; a header's settings change it.
     assert_eq!(Dialect::detect(SRC), Dialect::VJass);
     assert_eq!(Dialect::detect("globals\nendglobals"), Dialect::VJass);
-    assert_eq!(Dialect::detect("// @vjass.enable=0\n"), Dialect::Jass);
+    assert_eq!(Dialect::detect("// @vjass.enable=0\n"), Dialect::JassVm);
     assert_eq!(Dialect::detect("// @jass.strict=1\n"), Dialect::Strict);
     // The old header is a comment now.
     assert_eq!(Dialect::detect("// @dialect jass\n"), Dialect::VJass);

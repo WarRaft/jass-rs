@@ -33,7 +33,7 @@ const PRIMITIVES: &[&str] = &["integer", "real", "boolean", "string", "handle", 
 
 /// Every semantic token in `src` (plain JASS), unencoded.
 pub fn semantic_tokens(src: &str) -> Vec<SemanticToken> {
-    semantic_tokens_with(src, Dialect::Jass)
+    semantic_tokens_with(src, Dialect::JassVm)
 }
 
 /// Every semantic token in `src` read as `dialect`, unencoded.

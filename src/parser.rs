@@ -36,7 +36,7 @@ impl Parser {
     }
 
     pub fn parse_str(src: &str) -> Result<Program, ParseError> {
-        Parser::parse_str_with(src, Dialect::Jass)
+        Parser::parse_str_with(src, Dialect::JassVm)
     }
 
     pub fn parse_str_with(src: &str, dialect: Dialect) -> Result<Program, ParseError> {
@@ -949,7 +949,7 @@ impl Parser {
         }
     }
 
-    /// An assignment's operator: `=` (`Some(None)`), and in extended JASS
+    /// An assignment's operator: `=` (`Some(None)`), and in jass-vm
     /// `+=` and `-=` (`Some(Some(op))`); `None`, eating nothing, if none.
     fn assign_op(&mut self) -> Option<Option<BinOp>> {
         let op = match self.peek_kind() {
@@ -1143,7 +1143,7 @@ impl Parser {
 
     /// Unlike C-family languages, JASS gives `and` *lower* precedence than
     /// `or`: `false and true or true` is `false and (true or true)`, i.e.
-    /// `false`. Extended JASS's `&&` is `and`, `||` is `or`, precedence too.
+    /// `false`. jass-vm's `&&` is `and`, `||` is `or`, precedence too.
     fn and_expr(&mut self) -> Result<Expr, ParseError> {
         self.left_assoc(
             Self::or_expr,
@@ -1225,7 +1225,7 @@ impl Parser {
                 let span = Span::new(op_tok.line, op_tok.col, e.span.end_line, e.span.end_col);
                 Ok(Expr::new(ExprKind::Unary(UnaryOp::Plus, Box::new(e)), span))
             }
-            // Extended JASS's `!` is `not`.
+            // jass-vm's `!` is `not`.
             TokenKind::Keyword(Kw::Not) | TokenKind::Punct(Punct::Bang) => {
                 let op_tok = self.advance();
                 let e = self.unary_expr()?;
