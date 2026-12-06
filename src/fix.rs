@@ -9,7 +9,9 @@
 //! enough to try one by one), else none of them.
 //!
 //! Strict JASS (a map's `war3map.j`) gets only the fixes that keep it the
-//! game's JASS; jass-vm also loses what it doesn't need: `call`, `set`,
+//! game's JASS. Any other file is jass-vm's, whatever preprocessors'
+//! features are on over it (vJASS ...: they're features, not another
+//! language), and also loses what jass-vm doesn't need: `call`, `set`,
 //! `local`, `takes nothing`, `returns nothing`.
 
 use parser_rs::{apply_edits, tokenize_lossy, Edit, Span};
@@ -17,32 +19,32 @@ use parser_rs::{apply_edits, tokenize_lossy, Edit, Span};
 use crate::lexer::Dialect;
 use crate::token::{Kw, Punct, Token, TokenKind};
 
-/// A fix: its name (`[fix]`'s key), whether only jass-vm gets it, the
+/// A fix: its name (`[fix]`'s key), whether strict JASS gets it too, the
 /// lint rule that would report what it writes (on for a file, the fix
 /// isn't made there), and what it does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FixKind {
     pub name: &'static str,
-    pub jass_vm: bool,
+    pub strict: bool,
     pub rule: Option<&'static str>,
     pub does: &'static str,
 }
 
 /// Every fix, in the order they're made.
 pub const FIXES: &[FixKind] = &[
-    FixKind { name: "empty-else", jass_vm: false, rule: None, does: "an empty 'else' removed" },
+    FixKind { name: "empty-else", strict: true, rule: None, does: "an empty 'else' removed" },
     FixKind {
         name: "redundant-parentheses",
-        jass_vm: false,
+        strict: true,
         rule: None,
         does: "parentheses around a whole condition, value, index or argument, around one operand, or doubled, removed",
     },
-    FixKind { name: "redundant-call", jass_vm: true, rule: Some(parser_rs::rule::IMPLICIT_KEYWORD), does: "'call' before a call removed" },
-    FixKind { name: "redundant-set", jass_vm: true, rule: Some(parser_rs::rule::IMPLICIT_KEYWORD), does: "'set' before an assignment removed" },
-    FixKind { name: "redundant-local", jass_vm: true, rule: Some(parser_rs::rule::IMPLICIT_KEYWORD), does: "'local' before a local removed" },
+    FixKind { name: "redundant-call", strict: false, rule: Some(parser_rs::rule::IMPLICIT_KEYWORD), does: "'call' before a call removed" },
+    FixKind { name: "redundant-set", strict: false, rule: Some(parser_rs::rule::IMPLICIT_KEYWORD), does: "'set' before an assignment removed" },
+    FixKind { name: "redundant-local", strict: false, rule: Some(parser_rs::rule::IMPLICIT_KEYWORD), does: "'local' before a local removed" },
     FixKind {
         name: "redundant-nothing",
-        jass_vm: true,
+        strict: false,
         rule: Some(parser_rs::rule::IMPLICIT_SIGNATURE),
         does: "'takes nothing' and 'returns nothing' removed",
     },
@@ -72,7 +74,7 @@ pub fn fix(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool) -> Fixed 
     let Some(want) = meaning(src, dialect) else { return out };
     let keeps = |text: &str| meaning(text, dialect).as_deref() == Some(want.as_str());
     for kind in FIXES {
-        if (kind.jass_vm && dialect != Dialect::JassVm) || !on(kind) {
+        if (!kind.strict && dialect == Dialect::Strict) || !on(kind) {
             continue;
         }
         let text = Text::new(&out.text);

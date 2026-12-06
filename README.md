@@ -859,7 +859,9 @@ keys of `wc3.bni`'s `[fix]`, all on by default: see the
 - **Strict JASS stays the game's.** `empty-else` and
   `redundant-parentheses` are made in every dialect; `redundant-call`,
   `redundant-set`, `redundant-local` and `redundant-nothing` (`takes
-  nothing`, `returns nothing`) only in jass-vm (`FixKind::jass_vm`), and
+  nothing`, `returns nothing`) in every one but strict
+  (`FixKind::strict`): jass-vm is what all the rest is, vJASS's and the
+  other preprocessors' features only switched on over it, and
   not where the lint rule that would report what they write is on
   (`FixKind::rule`: `implicit-keyword`, `implicit-signature`; the caller
   checks).

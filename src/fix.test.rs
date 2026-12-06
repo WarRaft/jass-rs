@@ -53,7 +53,15 @@ fn not_before_parentheses_keeps_a_space() {
 fn strict_keeps_its_keywords() {
     let src = "function F takes nothing returns nothing\n    local integer i = 0\n    set i = 1\n    call F()\nendfunction\n";
     assert_eq!(text(src, Dialect::Strict), src);
-    assert_eq!(text(src, Dialect::VJass), src);
+}
+
+#[test]
+fn vjass_is_jass_vm_with_its_features_and_loses_them_too() {
+    let src = "struct S\n    integer x\n    method m takes nothing returns nothing\n        local thistype t = this\n        set .x = 1\n        call t.m()\n        call F()\n    endmethod\nendstruct\nfunction F takes nothing returns nothing\nendfunction\n";
+    assert_eq!(
+        text(src, Dialect::VJass),
+        "struct S\n    integer x\n    method m\n        thistype t = this\n        .x = 1\n        t.m()\n        F()\n    endmethod\nendstruct\nfunction F\nendfunction\n"
+    );
 }
 
 #[test]
