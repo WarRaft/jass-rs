@@ -9,6 +9,7 @@ enum Mode {
     Ast,
     Dot,
     Html,
+    Fix,
 }
 
 fn usage() {
@@ -18,6 +19,8 @@ fn usage() {
     eprintln!("  --ast      print the parsed AST as an indented tree");
     eprintln!("  --dot      print the parsed AST as a Graphviz DOT graph");
     eprintln!("  --html     print a self-contained AST viewer page (source + tree)");
+    eprintln!("  --fix      print the file with every fix made (jass_rs::fix), what changed to stderr");
+    eprintln!("  --strict-fix  --fix as strict JASS (a map's war3map.j)");
     eprintln!("  --jass     force plain JASS");
     eprintln!("  --vjass    force vJASS (embedded `//! zinc` blocks)");
     eprintln!("             (default: the file's header settings, `// @vjass.enable=0`, else vJASS)");
@@ -94,6 +97,11 @@ fn main() -> ExitCode {
             "--ast" => mode = Mode::Ast,
             "--dot" => mode = Mode::Dot,
             "--html" => mode = Mode::Html,
+            "--fix" => mode = Mode::Fix,
+            "--strict-fix" => {
+                mode = Mode::Fix;
+                dialect = Some(Dialect::Strict);
+            }
             "--jass" => dialect = Some(Dialect::JassVm),
             "--vjass" => dialect = Some(Dialect::VJass),
             "-h" | "--help" => {
@@ -140,6 +148,14 @@ fn main() -> ExitCode {
         }
         Mode::Html => {
             print!("{}", render_html(&program, &src, &path));
+            ExitCode::SUCCESS
+        }
+        Mode::Fix => {
+            let fixed = jass_rs::fix::fix(&src, dialect, |_| true);
+            for (name, n) in &fixed.counts {
+                eprintln!("{path}: {name}: {n}");
+            }
+            print!("{}", fixed.text);
             ExitCode::SUCCESS
         }
         Mode::Lint => {

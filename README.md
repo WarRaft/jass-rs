@@ -12,11 +12,12 @@ source with it).
   `lint_game.rs` (the game's rules, pjass's), `strict.rs`
   (`strict::check`: files glued as one script), `names.rs`
   (`Declarations::of`, `names::check`), `doc.rs` (doc comments),
-  `semantic.rs`, `format.rs`, `array_struct.rs`, `string_hash.rs`,
+  `semantic.rs`, `format.rs`, `fix.rs` (fixes), `array_struct.rs`, `string_hash.rs`,
   `query.rs`, `html.rs`, `printer.rs`, `main.rs`.
 - **Build / test:** `cargo test`; `UPDATE_SNAPSHOTS=1 cargo test --test
   html_snapshot`.
 - **CLI:** `cargo run -- file.j` (lint); `--ast`, `--dot`, `--html`;
+  `--fix` / `--strict-fix` (the file fixed to stdout, what changed to stderr);
   `--vjass` / `--jass` (force; default: the file's header settings);
   `--strict --with common.j --with Blizzard.j head.j lib.j main.j` (strict
   JASS: files as one script in that order, names over `--with`'s).
@@ -842,3 +843,31 @@ A `//! zinc` block is formatted as Zinc at its directives' level; a
 code of their place) move with their opening directive. The lines a
 string goes on into stay. The game's `Blizzard.j`, formatted with four
 spaces, changes only its tabs and its blank lines' spaces.
+
+## Fixes
+
+`fix::fix(src, dialect, on)`: the file with every fix `on` lets through
+made, and how many places each changed. Each fix is named (`FIXES`, the
+keys of `wc3.bni`'s `[fix]`, all on by default: see the
+[`wc3-rs` README](../wc3-rs/README.md#fixes)).
+
+- **One meaning only.** A fix is found by tokens, then proved: the file
+  fixed must parse in its dialect to the same program (its tree, lines
+  and empty `else`s aside). Of a fix whose places together don't, those
+  that do one by one are made (up to 64 places), else none. Code that
+  doesn't parse is left as it is.
+- **Strict JASS stays the game's.** `empty-else` and
+  `redundant-parentheses` are made in every dialect; `redundant-call`,
+  `redundant-set`, `redundant-local` and `redundant-nothing` (`takes
+  nothing`, `returns nothing`) only in jass-vm (`FixKind::jass_vm`), and
+  not where the lint rule that would report what they write is on
+  (`FixKind::rule`: `implicit-keyword`, `implicit-signature`; the caller
+  checks).
+- **Parentheses** go around a whole condition (`if`, `elseif`,
+  `exitwhen`), value (`return`, `=`, `+=`), index or argument; around one
+  operand (a name, a literal, `function F`, a call, an element); and the
+  outer of doubled ones. Never a call's or a cast's, never before `.` or
+  `[`. The spaces inside them go too, and a space is left where two words
+  would run together (`if(a)then` → `if a then`).
+- **An empty `else`** on a line of its own goes with its lines; one
+  sharing a line, up to its `endif`. A comment inside keeps it.

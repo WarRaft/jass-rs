@@ -1,6 +1,7 @@
 pub mod array_struct;
 pub mod ast;
 pub mod doc;
+pub mod fix;
 pub mod format;
 pub mod html;
 pub mod lexer;
