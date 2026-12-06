@@ -87,9 +87,34 @@ fn code_that_does_not_parse_stays() {
 
 #[test]
 fn a_change_of_meaning_is_seen() {
-    let a = meaning("function F takes integer a returns integer\n    return (a + 1) * 2\nendfunction\n", Dialect::Strict);
-    let b = meaning("function F takes integer a returns integer\n    return a + 1 * 2\nendfunction\n", Dialect::Strict);
+    let a = meaning("function F takes integer a returns integer\n    return (a + 1) * 2\nendfunction\n", Dialect::Strict, &[]);
+    let b = meaning("function F takes integer a returns integer\n    return a + 1 * 2\nendfunction\n", Dialect::Strict, &[]);
     assert!(a.is_some() && a != b);
-    let c = meaning("\nfunction F takes integer a returns integer\n    return (a + 1) * 2\nendfunction\n", Dialect::Strict);
+    let c = meaning("\nfunction F takes integer a returns integer\n    return (a + 1) * 2\nendfunction\n", Dialect::Strict, &[]);
     assert_eq!(a, c, "lines aside");
+}
+
+#[test]
+fn an_unused_local_goes_with_its_line() {
+    let src = "function F takes nothing returns integer\r\n    local integer a = 1\r\n    local unit array u\r\n    local integer used = 2 + 3\r\n    local string s = \"x\"\r\n    return used\r\nendfunction\r\n";
+    let out = all(src, Dialect::Strict);
+    assert_eq!(out.text, "function F takes nothing returns integer\r\n    local integer used = 2 + 3\r\n    return used\r\nendfunction\r\n");
+    assert_eq!(out.counts, vec![("unused-local", 3)]);
+}
+
+#[test]
+fn an_unused_local_whose_value_could_do_something_stays() {
+    // A call, a variable (maybe unset), a division (maybe by zero): the
+    // thread could stop, or the call do something.
+    let src = "function G takes nothing returns integer\n    return 1\nendfunction\nfunction F takes integer d returns nothing\n    local integer a = G()\n    local integer b = d\n    local integer c = 1 / 0\n    local integer e // why\nendfunction\n";
+    assert_eq!(text(src, Dialect::Strict), src);
+}
+
+#[test]
+fn a_locals_name_named_anywhere_in_its_function_keeps_it() {
+    let src = "struct S\n    integer x\n    method m takes nothing returns nothing\n        local integer x = 0\n        set this.x = 1\n    endmethod\nendstruct\n";
+    assert!(text(src, Dialect::VJass).contains("integer x = 0"));
+    // Not named, in a method: gone.
+    let src = "struct S\n    method m takes nothing returns nothing\n        local integer y\n    endmethod\nendstruct\n";
+    assert_eq!(text(src, Dialect::VJass), "struct S\n    method m\n    endmethod\nendstruct\n");
 }

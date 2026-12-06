@@ -871,5 +871,12 @@ keys of `wc3.bni`'s `[fix]`, all on by default: see the
   outer of doubled ones. Never a call's or a cast's, never before `.` or
   `[`. The spaces inside them go too, and a space is left where two words
   would run together (`if(a)then` → `if a then`).
+- **An unused local** (`unused-local`): a local of a function's or
+  method's own statements that nothing in it names but its declaration
+  (any token of its name, a member's too, keeps it), alone on its line
+  without a comment, its value calling nothing and stopping no thread
+  (literals, `null`, `function F`, arithmetic of those but `/` and `%`;
+  a variable may be unset). Its line goes, and the proof is the program
+  without that local.
 - **An empty `else`** on a line of its own goes with its lines; one
   sharing a line, up to its `endif`. A comment inside keeps it.

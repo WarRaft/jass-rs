@@ -34,6 +34,12 @@ pub struct FixKind {
 pub const FIXES: &[FixKind] = &[
     FixKind { name: "empty-else", strict: true, rule: None, does: "an empty 'else' removed" },
     FixKind {
+        name: "unused-local",
+        strict: true,
+        rule: None,
+        does: "a local its function never names removed, its line with it, when its value calls nothing (a literal, null, `function F`, arithmetic of those)",
+    },
+    FixKind {
         name: "redundant-parentheses",
         strict: true,
         rule: None,
@@ -71,8 +77,7 @@ const ONE_BY_ONE: usize = 64;
 /// that doesn't parse is left as it is.
 pub fn fix(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool) -> Fixed {
     let mut out = Fixed { text: src.to_string(), counts: Vec::new() };
-    let Some(want) = meaning(src, dialect) else { return out };
-    let keeps = |text: &str| meaning(text, dialect).as_deref() == Some(want.as_str());
+    let Some(mut want) = meaning(src, dialect, &[]) else { return out };
     for kind in FIXES {
         if (!kind.strict && dialect == Dialect::Strict) || !on(kind) {
             continue;
@@ -82,16 +87,23 @@ pub fn fix(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool) -> Fixed 
         if places.is_empty() {
             continue;
         }
-        let made = |chosen: &[&Vec<usize>]| apply_edits(&out.text, &text.deletions(chosen.iter().flat_map(|p| p.iter().copied()).collect()));
-        let every: Vec<&Vec<usize>> = places.iter().collect();
+        // What the fixed text must mean: the program, but for the lines
+        // the places take out of it (an unused local's).
+        let keeps = |fixed: &str, chosen: &[&Place]| {
+            let gone: Vec<usize> = chosen.iter().filter_map(|p| p.gone).collect();
+            let want = if gone.is_empty() { Some(want.clone()) } else { meaning(&out.text, dialect, &gone) };
+            want.is_some() && meaning(fixed, dialect, &[]) == want
+        };
+        let made = |chosen: &[&Place]| apply_edits(&out.text, &text.deletions(chosen.iter().flat_map(|p| p.chars.iter().copied()).collect()));
+        let every: Vec<&Place> = places.iter().collect();
         let all = made(&every);
-        let (fixed, n) = if keeps(&all) {
+        let (fixed, n) = if keeps(&all, &every) {
             (all, places.len())
         } else if places.len() <= ONE_BY_ONE {
-            let mut kept: Vec<&Vec<usize>> = Vec::new();
+            let mut kept: Vec<&Place> = Vec::new();
             for p in &places {
                 kept.push(p);
-                if !keeps(&made(&kept)) {
+                if !keeps(&made(&kept), &kept) {
                     kept.pop();
                 }
             }
@@ -100,6 +112,8 @@ pub fn fix(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool) -> Fixed 
             continue;
         };
         if n > 0 {
+            // What it means now: without the locals taken out.
+            want = meaning(&fixed, dialect, &[]).expect("checked to parse");
             out.text = fixed;
             out.counts.push((kind.name, n));
         }
@@ -107,16 +121,33 @@ pub fn fix(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool) -> Fixed 
     out
 }
 
+/// A place a fix changes: the characters it deletes, and the line of a
+/// local it takes out of the program (`unused-local`'s).
+struct Place {
+    chars: Vec<usize>,
+    gone: Option<usize>,
+}
+
+impl From<Vec<usize>> for Place {
+    fn from(chars: Vec<usize>) -> Self {
+        Place { chars, gone: None }
+    }
+}
+
 /// What a program means: its tree, without lines (a removed line moves
-/// those below it) and empty `else`s. `None` when it doesn't parse.
-fn meaning(src: &str, dialect: Dialect) -> Option<String> {
+/// those below it), empty `else`s and the locals declared on lines
+/// `gone`. `None` when it doesn't parse.
+fn meaning(src: &str, dialect: Dialect, gone: &[usize]) -> Option<String> {
     fn label(l: &str) -> &str {
         match l.find(" (line") {
             Some(at) if l.ends_with(')') => &l[..at],
             _ => l,
         }
     }
-    fn write(node: &parser_rs::Node, depth: usize, out: &mut String) {
+    fn line_of(l: &str) -> Option<usize> {
+        l.rsplit_once(" (line ")?.1.strip_suffix(')')?.parse().ok()
+    }
+    fn write(node: &parser_rs::Node, depth: usize, gone: &[usize], out: &mut String) {
         out.extend(std::iter::repeat_n(' ', depth));
         *out += label(&node.label);
         out.push('\n');
@@ -124,21 +155,27 @@ fn meaning(src: &str, dialect: Dialect) -> Option<String> {
             if child.label == "Else" && child.children.is_empty() {
                 continue;
             }
-            write(child, depth + 1, out);
+            if child.label.starts_with("Local ") && line_of(&child.label).is_some_and(|l| gone.contains(&l)) {
+                continue;
+            }
+            write(child, depth + 1, gone, out);
         }
     }
     let program = crate::parse_with(src, dialect).ok()?;
     let mut out = String::new();
-    write(&crate::printer::build_tree(&program), 0, &mut out);
+    write(&crate::printer::build_tree(&program), 0, gone, &mut out);
     Some(out)
 }
 
 /// The places fix `name` changes in `src`, each the characters it
 /// deletes, found by tokens: what the result means is checked by `fix`.
-fn places(name: &str, src: &str, text: &Text, dialect: Dialect) -> Vec<Vec<usize>> {
+fn places(name: &str, src: &str, text: &Text, dialect: Dialect) -> Vec<Place> {
     let lexed = tokenize_lossy(src, dialect.spec());
     let toks: Vec<&Token> = lexed.tokens.iter().filter(|t| !matches!(t.kind, TokenKind::Eof)).collect();
-    match name {
+    if name == "unused-local" {
+        return unused_locals(src, &toks, &lexed.comments, text, dialect);
+    }
+    let found = match name {
         "empty-else" => empty_else(&toks, &lexed.comments, text),
         "redundant-parentheses" => parentheses(&toks, text),
         "redundant-call" => keywords(&toks, text, Kw::Call),
@@ -146,6 +183,99 @@ fn places(name: &str, src: &str, text: &Text, dialect: Dialect) -> Vec<Vec<usize
         "redundant-local" => keywords(&toks, text, Kw::Local),
         "redundant-nothing" => nothing(&toks, text),
         _ => Vec::new(),
+    };
+    found.into_iter().map(Place::from).collect()
+}
+
+/// Locals of a function's (a method's) own statements that nothing in it
+/// names but their declaration, each alone on its line without a
+/// comment, its value calling nothing: their lines. A name the function
+/// has anywhere else, even a member's, keeps it.
+fn unused_locals(src: &str, toks: &[&Token], comments: &[Span], text: &Text, dialect: Dialect) -> Vec<Place> {
+    use crate::ast::{Stmt, StructMember, TopLevel};
+    let Ok(program) = crate::parse_with(src, dialect) else { return Vec::new() };
+    // Each function's and method's line and own statements.
+    fn bodies<'a>(items: &'a [TopLevel], out: &mut Vec<(usize, &'a [Stmt])>) {
+        for item in items {
+            match item {
+                TopLevel::Function(f) => out.push((f.sig.line, &f.body)),
+                TopLevel::Library(l) => bodies(&l.items, out),
+                TopLevel::Struct(st) => {
+                    for m in &st.members {
+                        if let StructMember::Method(md) = m
+                            && let Some(body) = &md.body
+                        {
+                            out.push((md.sig.line, body));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    bodies(&program.items, &mut found);
+    let mut out = Vec::new();
+    for (start, body) in found {
+        // The function's tokens: from its line to its end.
+        let first = toks.partition_point(|t| t.line < start);
+        let Some(last) = toks[first..].iter().position(|t| matches!(t.kind, TokenKind::Keyword(Kw::EndFunction | Kw::EndMethod))).map(|k| first + k) else { continue };
+        let own = &toks[first..=last];
+        let lines: Vec<usize> = body.iter().map(stmt_line).collect();
+        for st in body {
+            let Stmt::Local { name, initializer, line, .. } = st else { continue };
+            let line = *line;
+            if lines.iter().filter(|&&l| l == line).count() > 1 || !initializer.as_ref().is_none_or(calls_nothing) {
+                continue;
+            }
+            // Alone on its line, no comment there.
+            let on_line: Vec<&&Token> = own.iter().filter(|t| t.line <= line && t.end_line >= line).collect();
+            if on_line.iter().any(|t| t.line != line || t.end_line != line) || comments.iter().any(|c| c.start_line <= line && c.end_line >= line) {
+                continue;
+            }
+            if on_line.first().is_some_and(|t| matches!(t.kind, TokenKind::Keyword(Kw::Debug))) {
+                continue;
+            }
+            let named = own.iter().filter(|t| matches!(&t.kind, TokenKind::Ident(n) if n == name)).count();
+            if named != 1 {
+                continue;
+            }
+            out.push(Place { chars: (text.at(line, 1)..text.at(line + 1, 1)).collect(), gone: Some(line) });
+        }
+    }
+    out
+}
+
+/// The line a statement starts on.
+fn stmt_line(st: &crate::ast::Stmt) -> usize {
+    use crate::ast::Stmt;
+    match st {
+        Stmt::Local { line, .. }
+        | Stmt::Set { line, .. }
+        | Stmt::Call { line, .. }
+        | Stmt::If { line, .. }
+        | Stmt::Loop { line, .. }
+        | Stmt::ExitWhen { line, .. }
+        | Stmt::Return { line, .. }
+        | Stmt::Debug { line, .. }
+        | Stmt::SetMember { line, .. }
+        | Stmt::CallMethod { line, .. }
+        | Stmt::StaticIf { line, .. } => *line,
+        #[allow(unreachable_patterns)]
+        _ => 0,
+    }
+}
+
+/// Does reading `e` call nothing and stop no thread: literals, `null`,
+/// `function F`, and arithmetic of those but division (by zero stops the
+/// thread)? A variable may be unset (reading one stops the thread too).
+fn calls_nothing(e: &crate::ast::Expr) -> bool {
+    use crate::ast::{BinOp, ExprKind};
+    match &e.kind {
+        ExprKind::IntLiteral(_) | ExprKind::RealLiteral(_) | ExprKind::StringLiteral(_) | ExprKind::BoolLiteral(_) | ExprKind::Null | ExprKind::FuncRef(_) => true,
+        ExprKind::Unary(_, x) => calls_nothing(x),
+        ExprKind::Binary(a, op, b) => !matches!(op, BinOp::Div | BinOp::Mod) && calls_nothing(a) && calls_nothing(b),
+        _ => false,
     }
 }
 
