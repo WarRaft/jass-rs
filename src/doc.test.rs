@@ -32,3 +32,9 @@ fn slashes_stars_and_meanings() {
     assert_eq!(comment_above(src, 7), None);
     assert_eq!(comment_above("function A takes nothing returns nothing\n", 1), None);
 }
+
+#[test]
+fn patches_say_whose_version() {
+    let d = parse("Text.\n@patch Blizzard 1.31.0.11889\n@patch UjAPI 1.0.1.9 or earlier\n@patch 1.00");
+    assert_eq!(d.patches(), vec![("Blizzard", "1.31.0.11889"), ("UjAPI", "1.0.1.9")]);
+}

@@ -83,6 +83,22 @@ pub struct Doc {
 }
 
 impl Doc {
+    /// Its `@patch`es: whose version it came with, and it (`@patch
+    /// Blizzard 1.29.2`, `@patch UjAPI 1.0.12.57`, `@patch jass-vm 0.1`;
+    /// what follows a note). One with a version alone is skipped: whose
+    /// isn't said.
+    pub fn patches(&self) -> Vec<(&str, &str)> {
+        self.tags
+            .iter()
+            .filter(|(t, _)| t == "patch")
+            .filter_map(|(_, text)| {
+                let mut w = text.split_whitespace();
+                let (who, version) = (w.next()?, w.next()?);
+                (!who.starts_with(|c: char| c.is_ascii_digit())).then_some((who, version))
+            })
+            .collect()
+    }
+
     /// What `name`'s argument means, when its `@param` says.
     pub fn meaning(&self, name: &str) -> Option<&Meaning> {
         self.params.iter().find(|p| p.name == name)?.meaning.as_ref()
