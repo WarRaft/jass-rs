@@ -1,19 +1,43 @@
 # jass-rs
 
-A parser and static analyzer for JASS, the Warcraft III scripting language,
-built for WC3 modding tools. Language-agnostic pieces come from the shared
-[`parser-rs`](../parser-rs) crate: spans, the lexer cursor, literal scanners,
-the token stream, diagnostics, tree renderers and the HTML AST viewer.
+Parser, linter, name and type checker, highlighter, formatter and doc
+comments for JASS and vJASS (Zinc blocks handed to zinc-rs). Built on
+[parser-rs](../parser-rs) (its "Principles"). Used by the wc3-rs server,
+wc3-mcp (`code_check`, `jass_rename` …) and wc3-build (which reads every
+source with it).
 
-- [The JASS language](#the-jass-language) — a syntax reference to build on
-- [Strict JASS and jass-vm](#strict-jass-and-jass-vm) — the game's JASS and ours
-- [Parser status](#parser-status) — what `jass-rs` handles today
-- [CLI](#cli) · [Tests](#tests)
+## At a glance
 
-How the parser is built, and the rules every parser here follows, is in
-the [`parser-rs` README](../parser-rs/README.md#principles).
+- **Code (`src/`):** `lexer.rs`, `parser.rs`, `ast.rs`, `lint.rs` (rules),
+  `lint_game.rs` (the game's rules, pjass's), `strict.rs`
+  (`strict::check`: files glued as one script), `names.rs`
+  (`Declarations::of`, `names::check`), `doc.rs` (doc comments),
+  `semantic.rs`, `format.rs`, `array_struct.rs`, `string_hash.rs`,
+  `query.rs`, `html.rs`, `printer.rs`, `main.rs`.
+- **Build / test:** `cargo test`; `UPDATE_SNAPSHOTS=1 cargo test --test
+  html_snapshot`.
+- **CLI:** `cargo run -- file.j` (lint); `--ast`, `--dot`, `--html`;
+  `--vjass` / `--jass` (force; default: the file's header settings);
+  `--strict --with common.j --with Blizzard.j head.j lib.j main.j` (strict
+  JASS: files as one script in that order, names over `--with`'s).
+- **References:** pjass (`../pjass-master`), JassHelper manual
+  (`../JassHelper-manual`), jassdoc (`../jassdoc-master`); the game itself
+  for lexer and lint claims (wc3-run test maps: `literals.sh`,
+  `run-map.sh`). Lint config: [wc3-rs README](../wc3-rs/README.md#lint).
 
----
+## Rules
+
+- **Two JASS modes** (below, "Strict JASS and jass-vm"): strict is the
+  game's grammar exactly (a map's `war3map.j`, the game's `.ai`/`.pld`);
+  jass-vm only grows it by what strict rejects, never taking a name from
+  it. Roots never overlap.
+- **Lexer and lint claims follow the game,** checked in Game.dll via
+  wc3-run test maps, not pjass or docs alone.
+- **`and` binds looser than `or`** (as JASS, unlike C).
+- **This crate reads no files:** the caller gives the environment
+  (`common.j`, `Blizzard.j`, the project's other files).
+- **vJASS only in `Dialect::VJass`:** the lexer turns its words and `.` on;
+  in plain JASS `library` is a name.
 
 ## The JASS language
 
@@ -527,8 +551,7 @@ Supported: everything in the reference above **except**:
 
 | not yet                                   | notes                                                   |
 |-------------------------------------------|---------------------------------------------------------|
-| locals-first rule                         | `local` is accepted anywhere in a body                  |
-| type checking / declare-before-use        | no symbol or type resolution yet                        |
+| locals-first outside strict               | `local` is accepted anywhere in a jass-vm body (`local-after-statement` is in `strict`) |
 | vJASS member statement after `debug` without `set`/`call` | `debug set .x = 1` reads, `debug .x = 1` doesn't |
 | JassHelper's preprocessor                 | run by a build (`wc3-build`'s `preprocess`); here a `//! textmacro` ... `//! endtextmacro` and a `//! novjass` (text after it a remark, as JassHelper takes it) ... `//! endnovjass` are one token each (an embedded block, as `//! zinc`), skipped by the parser and shown as a comment; a `//! runtextmacro` is a comment |
 
@@ -819,23 +842,3 @@ A `//! zinc` block is formatted as Zinc at its directives' level; a
 code of their place) move with their opening directive. The lines a
 string goes on into stay. The game's `Blizzard.j`, formatted with four
 spaces, changes only its tabs and its blank lines' spaces.
-
-## CLI
-
-```sh
-cargo run -- file.j            # lint
-cargo run -- --ast file.j      # indented AST tree
-cargo run -- --dot file.j      # Graphviz DOT
-cargo run -- --html file.j > file.ast.html && open file.ast.html
-cargo run -- --vjass file.j    # force vJASS (default: the file's header settings, vJASS without)
-cargo run -- --jass file.j     # force plain JASS
-# strict JASS: the files as one script, glued in this order; names over --with's
-cargo run -- --strict --with common.j --with Blizzard.j head.j lib.j main.j
-```
-
-## Tests
-
-```sh
-cargo test
-UPDATE_SNAPSHOTS=1 cargo test --test html_snapshot   # regenerate HTML goldens
-```
