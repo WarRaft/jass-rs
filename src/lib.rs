@@ -1,6 +1,8 @@
 pub mod array_struct;
 pub mod ast;
+pub mod declarations;
 pub mod doc;
+pub mod effect;
 pub mod fix;
 pub mod format;
 pub mod html;

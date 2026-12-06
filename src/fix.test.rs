@@ -51,7 +51,7 @@ fn not_before_parentheses_keeps_a_space() {
 
 #[test]
 fn strict_keeps_its_keywords() {
-    let src = "function F takes nothing returns nothing\n    local integer i = 0\n    set i = 1\n    call F()\nendfunction\n";
+    let src = "function F takes nothing returns nothing\n    local integer i = 0\n    set i = 1\n    call G(i)\nendfunction\n";
     assert_eq!(text(src, Dialect::Strict), src);
 }
 
@@ -66,9 +66,9 @@ fn vjass_is_jass_vm_with_its_features_and_loses_them_too() {
 
 #[test]
 fn jass_vm_loses_call_set_local_and_nothing() {
-    let src = "function F takes nothing returns nothing\n    local integer i = 0\n    set i = 1\n    call F()\n    debug call F()\nendfunction\nfunction G takes integer a returns nothing\nendfunction\n";
+    let src = "function F takes nothing returns nothing\n    local integer i = 0\n    set i = 1\n    call G(i)\n    debug call F()\nendfunction\nfunction G takes integer a returns nothing\nendfunction\n";
     let out = all(src, Dialect::JassVm);
-    assert_eq!(out.text, "function F\n    integer i = 0\n    i = 1\n    F()\n    debug call F()\nendfunction\nfunction G takes integer a\nendfunction\n");
+    assert_eq!(out.text, "function F\n    integer i = 0\n    i = 1\n    G(i)\n    debug call F()\nendfunction\nfunction G takes integer a\nendfunction\n");
     assert_eq!(out.counts, vec![("redundant-call", 1), ("redundant-set", 1), ("redundant-local", 1), ("redundant-nothing", 3)]);
 }
 
@@ -104,9 +104,31 @@ fn an_unused_local_goes_with_its_line() {
 
 #[test]
 fn an_unused_local_whose_value_could_do_something_stays() {
-    // A call, a variable (maybe unset), a division (maybe by zero): the
-    // thread could stop, or the call do something.
-    let src = "function G takes nothing returns integer\n    return 1\nendfunction\nfunction F takes integer d returns nothing\n    local integer a = G()\n    local integer b = d\n    local integer c = 1 / 0\n    local integer e // why\nendfunction\n";
+    // A call that changes something (a native no post says is read), a
+    // local perhaps unset, a division by what may be zero, a global read
+    // that may be unset.
+    let src = "globals\n    integer u\nendglobals\nfunction F takes integer d returns nothing\n    local integer k\n    local unit a = CreateUnit(Player(0), 'hfoo', 0., 0., 0.)\n    local integer b = k\n    local integer c = 1 / d\n    local integer e = u\nendfunction\n";
+    assert_eq!(text(src, Dialect::Strict), src);
+}
+
+#[test]
+fn an_unused_local_whose_value_reads_goes() {
+    // What it calls worked out from its code; a parameter is always set;
+    // its comment stays where it was.
+    let src = "function G takes integer x returns integer\n    return x * 2\nendfunction\nfunction F takes integer d returns nothing\n    local integer a = G(d)\n    local real s = Sin(I2R(d)) // why\n    // above\n    local integer b = d / 2\nendfunction\n";
+    assert_eq!(text(src, Dialect::Strict), "function G takes integer x returns integer\n    return x * 2\nendfunction\nfunction F takes integer d returns nothing\n    // why\n    // above\nendfunction\n");
+}
+
+#[test]
+fn a_value_nothing_reads_goes_then_its_local() {
+    let src = "function F takes integer d returns integer\n    local integer a = 0\n    local integer used = 1\n    set a = d + 1\n    if d > 0 then\n        set a = a + 1\n        set d = 5\n    endif\n    set used = used + d\n    return used\nendfunction\n";
+    let out = all(src, Dialect::Strict);
+    assert_eq!(out.text, "function F takes integer d returns integer\n    local integer used = 1\n    if d > 0 then\n        set d = 5\n    endif\n    set used = used + d\n    return used\nendfunction\n");
+}
+
+#[test]
+fn a_value_set_by_a_call_that_does_something_stays() {
+    let src = "function F takes nothing returns nothing\n    local unit u\n    set u = CreateUnit(Player(0), 'hfoo', 0., 0., 0.)\nendfunction\n";
     assert_eq!(text(src, Dialect::Strict), src);
 }
 
@@ -117,4 +139,14 @@ fn a_locals_name_named_anywhere_in_its_function_keeps_it() {
     // Not named, in a method: gone.
     let src = "struct S\n    method m takes nothing returns nothing\n        local integer y\n    endmethod\nendstruct\n";
     assert_eq!(text(src, Dialect::VJass), "struct S\n    method m\n    endmethod\nendstruct\n");
+}
+
+#[test]
+fn a_handles_nulling_goes_only_with_its_local() {
+    // Kept: the unit is read, the null lets its id go.
+    let src = "function F takes unit a returns nothing\n    local unit u = a\n    call KillUnit(u)\n    set u = null\nendfunction\n";
+    assert_eq!(text(src, Dialect::Strict), src);
+    // Read by nothing: the local, its value and its nulling go.
+    let src = "function F takes unit a returns nothing\n    local unit u = a\n    set u = null\nendfunction\n";
+    assert_eq!(text(src, Dialect::Strict), "function F takes unit a returns nothing\nendfunction\n");
 }

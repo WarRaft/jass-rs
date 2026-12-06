@@ -431,7 +431,7 @@ fn check_function(f: &FunctionDecl, diags: &mut Vec<Diagnostic>) {
         collect_used_vars_stmt(s, &mut used);
     }
 
-    for local in locals {
+    for local in &locals {
         if let Stmt::Local { name, line, .. } = local {
             if let Some(&first_line) = seen.get(name) {
                 // Legal: a local is, to the game, a parameter on its stack,
@@ -454,6 +454,7 @@ fn check_function(f: &FunctionDecl, diags: &mut Vec<Diagnostic>) {
         }
     }
 
+    check_assignments(f, &locals, diags);
     check_stmts(&f.body, diags);
 
     if f.sig.returns.is_some() && !contains_return(&f.body) {
@@ -464,6 +465,92 @@ fn check_function(f: &FunctionDecl, diags: &mut Vec<Diagnostic>) {
             ),
             f.sig.line,
         ));
+    }
+}
+
+/// `unused-assignment`: a value set to a local (a parameter) that
+/// nothing reads after (only sets to it, reading it, read it). A
+/// handle's set to null isn't one: it lets the object's id go (the
+/// game's leak of a local left holding a handle).
+fn check_assignments(f: &FunctionDecl, locals: &[&Stmt], diags: &mut Vec<Diagnostic>) {
+    let mut types: HashMap<&str, &str> = f.sig.params.iter().map(|p| (p.name.as_str(), p.type_name.as_str())).collect();
+    for l in locals {
+        if let Stmt::Local { name, type_name, .. } = l {
+            types.entry(name.as_str()).or_insert(type_name.as_str());
+        }
+    }
+    let mut all = HashMap::new();
+    let mut own = HashMap::new();
+    let mut sets = Vec::new();
+    for s in &f.body {
+        count_reads_stmt(s, &mut all, &mut own, &mut sets);
+    }
+    for (name, line, null) in sets {
+        let Some(t) = types.get(name.as_str()) else { continue };
+        let handle = !matches!(*t, "integer" | "real" | "boolean" | "string" | "code");
+        if all.get(&name).copied().unwrap_or(0) > own.get(&name).copied().unwrap_or(0) || (null && handle) {
+            continue;
+        }
+        diags.push(Diagnostic::warning(rule::UNUSED_ASSIGNMENT, format!("the value set to '{name}' is never read"), line));
+    }
+}
+
+/// Reads of each variable (`all`), those in what a set to it sets
+/// (`own`), and the sets: (variable, line, to null).
+fn count_reads_stmt(s: &Stmt, all: &mut HashMap<String, usize>, own: &mut HashMap<String, usize>, sets: &mut Vec<(String, usize, bool)>) {
+    fn expr(e: &Expr, out: &mut HashMap<String, usize>) {
+        if let ExprKind::Var(n) | ExprKind::ArrayAccess(n, _) = &e.kind {
+            *out.entry(n.clone()).or_default() += 1;
+        }
+        for c in e.children() {
+            expr(c, out);
+        }
+    }
+    let stmts = |body: &[Stmt], all: &mut HashMap<String, usize>, own: &mut HashMap<String, usize>, sets: &mut Vec<(String, usize, bool)>| {
+        for s in body {
+            count_reads_stmt(s, all, own, sets);
+        }
+    };
+    match s {
+        Stmt::Set { name, index, op, value, line, .. } => {
+            let mut here = HashMap::new();
+            expr(value, &mut here);
+            if let Some(i) = index {
+                expr(i, &mut here);
+            }
+            if op.is_some() {
+                *here.entry(name.clone()).or_default() += 1;
+            }
+            *own.entry(name.clone()).or_default() += here.get(name).copied().unwrap_or(0);
+            for (k, v) in here {
+                *all.entry(k).or_default() += v;
+            }
+            sets.push((name.clone(), *line, matches!(value.kind, ExprKind::Null)));
+        }
+        Stmt::Local { initializer: Some(e), .. } => expr(e, all),
+        Stmt::Call { args, .. } => args.iter().for_each(|a| expr(a, all)),
+        Stmt::If { branches, else_branch, .. } | Stmt::StaticIf { branches, else_branch, .. } => {
+            for (c, b) in branches {
+                expr(c, all);
+                stmts(b, all, own, sets);
+            }
+            if let Some(b) = else_branch {
+                stmts(b, all, own, sets);
+            }
+        }
+        Stmt::Loop { body, .. } => stmts(body, all, own, sets),
+        Stmt::ExitWhen { cond, .. } => expr(cond, all),
+        Stmt::Return { value: Some(e), .. } => expr(e, all),
+        Stmt::Debug { stmt, .. } => count_reads_stmt(stmt, all, own, sets),
+        Stmt::SetMember { target, index, value, .. } => {
+            expr(target, all);
+            if let Some(i) = index {
+                expr(i, all);
+            }
+            expr(value, all);
+        }
+        Stmt::CallMethod { call, .. } => expr(call, all),
+        _ => {}
     }
 }
 

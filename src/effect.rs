@@ -1,0 +1,411 @@
+//! What a call does besides giving its value, and whether code can be
+//! dropped when nothing reads what it gives.
+//!
+//! A declaration says it in its doc comment: `@pure` (jassdoc's: reads
+//! nothing that changes, changes nothing) or `@effect <kind>` (`read`,
+//! `create`, `write`, `wait`). A function with code and neither is
+//! worked out from its code ([`infer`]); a native with neither does
+//! anything (`write`): a native is known only once its post (or its
+//! comment) says. The game's come from the site's base
+//! ([`crate::declarations`]), the map's from its own code.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+
+use crate::ast::{BinOp, Expr, ExprKind, FunctionDecl, Stmt, TopLevel};
+use crate::doc::Doc;
+
+/// What a call does, least first: code that does at most [`Effect::Read`]
+/// can be left out when its value isn't used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Effect {
+    /// Its value from its arguments alone (`Sin`, `I2S`).
+    Pure,
+    /// Reads the game's state, changes nothing (`GetUnitX`, `LoadInteger`).
+    Read,
+    /// Makes an object and gives it, nothing else (`Location`, `CreateGroup`).
+    Create,
+    /// Changes the game's state (`SetUnitX`, `GetRandomInt`'s seed), or
+    /// may stop the thread (an unset variable read, a division by zero).
+    Write,
+    /// May give the thread up or run other code (`TriggerSleepAction`,
+    /// `ExecuteFunc`, `TriggerEvaluate`).
+    Wait,
+}
+
+impl Effect {
+    pub const KINDS: [(&'static str, Effect); 4] = [("read", Effect::Read), ("create", Effect::Create), ("write", Effect::Write), ("wait", Effect::Wait)];
+
+    /// `@effect`'s word for it (`pure` for [`Effect::Pure`], said by `@pure`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Effect::Pure => "pure",
+            Effect::Read => "read",
+            Effect::Create => "create",
+            Effect::Write => "write",
+            Effect::Wait => "wait",
+        }
+    }
+
+    pub fn of(word: &str) -> Option<Effect> {
+        Effect::KINDS.iter().find(|(n, _)| n.eq_ignore_ascii_case(word.trim())).map(|(_, e)| *e)
+    }
+
+    /// Can code doing this go when nothing reads its value?
+    pub fn droppable(self) -> bool {
+        self <= Effect::Read
+    }
+
+    /// What a doc comment says: `@pure`, else `@effect <kind>`; `None`
+    /// when it says neither (or a kind that isn't one).
+    pub fn said(doc: &Doc) -> Option<Effect> {
+        if doc.tags.iter().any(|(t, _)| t == "pure") {
+            return Some(Effect::Pure);
+        }
+        doc.tags.iter().find(|(t, _)| t == "effect").and_then(|(_, w)| Effect::of(w.split_whitespace().next().unwrap_or("")))
+    }
+}
+
+/// What code around a function knows: the effects of what it calls, and
+/// which globals always have a value (reading one that hasn't stops the
+/// thread).
+pub trait World {
+    /// A function's or native's effect, `None` when not known here.
+    fn effect(&self, name: &str) -> Option<Effect>;
+    /// Is a global always set: constant, an array, given a value where
+    /// declared? `None` when not known here.
+    fn global_set(&self, name: &str) -> Option<bool>;
+}
+
+/// Nothing known.
+pub struct Nothing;
+
+impl World for Nothing {
+    fn effect(&self, _: &str) -> Option<Effect> {
+        None
+    }
+    fn global_set(&self, _: &str) -> Option<bool> {
+        None
+    }
+}
+
+/// The game's declarations (the site's base): natives by their tags,
+/// functions by their tags or their code, globals by their declaration.
+pub struct Game {
+    effects: HashMap<String, Effect>,
+    globals: HashMap<String, bool>,
+}
+
+impl World for Game {
+    fn effect(&self, name: &str) -> Option<Effect> {
+        self.effects.get(name).copied()
+    }
+    fn global_set(&self, name: &str) -> Option<bool> {
+        self.globals.get(name).copied()
+    }
+}
+
+/// The game's, read once from [`crate::declarations::DECLARATIONS`].
+pub fn game() -> &'static Game {
+    static GAME: OnceLock<Game> = OnceLock::new();
+    GAME.get_or_init(|| {
+        let mut game = Game { effects: HashMap::new(), globals: HashMap::new() };
+        let mut functions = Vec::new();
+        for (name, decl, text) in crate::declarations::DECLARATIONS {
+            let words: Vec<&str> = decl.split_whitespace().collect();
+            let kind = words.iter().find(|w| matches!(**w, "native" | "function" | "type")).copied();
+            match kind {
+                Some("native") => {
+                    let said = Effect::said(&crate::doc::parse(text));
+                    game.effects.insert(name.to_string(), said.unwrap_or(Effect::Write));
+                }
+                Some("function") => {
+                    if let Some(e) = Effect::said(&crate::doc::parse(text)) {
+                        game.effects.insert(name.to_string(), e);
+                    } else if let Some(code) = code_of(text)
+                        && let Ok(p) = crate::parse_with(&code, crate::Dialect::Strict)
+                    {
+                        functions.extend(p.items.into_iter().filter_map(|i| if let TopLevel::Function(f) = i { Some(f) } else { None }));
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    let set = words.first() == Some(&"constant") || words.contains(&"array") || decl.contains('=');
+                    game.globals.insert(name.to_string(), set);
+                }
+            }
+        }
+        let inferred = infer(&functions, &game);
+        game.effects.extend(inferred);
+        game
+    })
+}
+
+/// A post's first ```jass block: a function's code.
+fn code_of(text: &str) -> Option<String> {
+    let start = text.find("```jass\n")? + "```jass\n".len();
+    let end = text[start..].find("\n```")? + start;
+    Some(text[start..end].to_string())
+}
+
+/// `inner` over `outer`: what one doesn't know, the other may.
+pub struct Over<'a, A: World + ?Sized, B: World + ?Sized> {
+    pub inner: &'a A,
+    pub outer: &'a B,
+}
+
+impl<A: World + ?Sized, B: World + ?Sized> World for Over<'_, A, B> {
+    fn effect(&self, name: &str) -> Option<Effect> {
+        self.inner.effect(name).or_else(|| self.outer.effect(name))
+    }
+    fn global_set(&self, name: &str) -> Option<bool> {
+        self.inner.global_set(name).or_else(|| self.outer.global_set(name))
+    }
+}
+
+/// A program's own functions and globals, over `outer`: each function's
+/// effect from its doc comment (`src` given) or its code.
+pub struct Code<'a> {
+    pub effects: HashMap<String, Effect>,
+    pub globals: HashMap<String, bool>,
+    pub outer: &'a dyn World,
+}
+
+impl World for Code<'_> {
+    fn effect(&self, name: &str) -> Option<Effect> {
+        self.effects.get(name).copied().or_else(|| self.outer.effect(name))
+    }
+    fn global_set(&self, name: &str) -> Option<bool> {
+        self.globals.get(name).copied().or_else(|| self.outer.global_set(name))
+    }
+}
+
+impl<'a> Code<'a> {
+    pub fn new(program: &crate::ast::Program, src: Option<&str>, outer: &'a dyn World) -> Code<'a> {
+        let mut code = Code { effects: HashMap::new(), globals: HashMap::new(), outer };
+        let mut functions = Vec::new();
+        let lines: Option<Vec<&str>> = src.map(|s| parser_rs::lines::lines(s).collect());
+        let src = lines.as_deref();
+        fn walk<'p>(items: &'p [TopLevel], src: Option<&[&str]>, code: &mut Code, functions: &mut Vec<&'p FunctionDecl>) {
+            for item in items {
+                match item {
+                    TopLevel::Globals(gs) => {
+                        for g in gs {
+                            code.globals.insert(g.name.clone(), g.is_constant || g.is_array || g.initializer.is_some());
+                        }
+                    }
+                    TopLevel::Global(g) => {
+                        code.globals.insert(g.name.clone(), g.is_constant || g.is_array || g.initializer.is_some());
+                    }
+                    TopLevel::Native(sig) => {
+                        let said = src.and_then(|s| crate::doc::comment_above_in(s, sig.line)).and_then(|c| Effect::said(&crate::doc::parse(&c)));
+                        code.effects.insert(sig.name.clone(), said.unwrap_or(Effect::Write));
+                    }
+                    TopLevel::Function(f) => {
+                        match src.and_then(|s| crate::doc::comment_above_in(s, f.sig.line)).and_then(|c| Effect::said(&crate::doc::parse(&c))) {
+                            Some(e) => {
+                                code.effects.insert(f.sig.name.clone(), e);
+                            }
+                            None => functions.push(f),
+                        }
+                    }
+                    TopLevel::Library(l) => walk(&l.items, src, code, functions),
+                    _ => {}
+                }
+            }
+        }
+        walk(&program.items, src, &mut code, &mut functions);
+        let owned: Vec<FunctionDecl> = functions.into_iter().cloned().collect();
+        // Not known till worked out: a call of one of them does anything.
+        for f in &owned {
+            code.effects.insert(f.sig.name.clone(), Effect::Write);
+        }
+        let inferred = infer(&owned, &code);
+        code.effects.extend(inferred);
+        code
+    }
+}
+
+/// The effects of `functions` from their code, over `world` (which may
+/// say them too: theirs here win). A function is worked out once all it
+/// calls are: one calling itself (or round) stays `write`.
+pub fn infer(functions: &[FunctionDecl], world: &dyn World) -> HashMap<String, Effect> {
+    let mut known: HashMap<String, Effect> = functions.iter().map(|f| (f.sig.name.clone(), Effect::Write)).collect();
+    loop {
+        let mut changed = false;
+        for f in functions {
+            let here = Known { known: &known, world };
+            let e = function_effect(f, &here);
+            if known.get(&f.sig.name) != Some(&e) {
+                known.insert(f.sig.name.clone(), e);
+                changed = true;
+            }
+        }
+        if !changed {
+            return known;
+        }
+    }
+}
+
+struct Known<'a> {
+    known: &'a HashMap<String, Effect>,
+    world: &'a dyn World,
+}
+
+impl World for Known<'_> {
+    fn effect(&self, name: &str) -> Option<Effect> {
+        self.known.get(name).copied().or_else(|| self.world.effect(name))
+    }
+    fn global_set(&self, name: &str) -> Option<bool> {
+        self.world.global_set(name)
+    }
+}
+
+/// A function's variables as the code reads them: its parameters, its
+/// locals (arrays; set where declared), and those set for sure so far.
+#[derive(Clone, Default)]
+pub struct Scope {
+    /// Always set: parameters, locals given a value, arrays.
+    pub set: HashSet<String>,
+    /// Every local and parameter (a name not here is a global).
+    pub own: HashSet<String>,
+}
+
+impl Scope {
+    /// A function's: its parameters set, its locals not yet.
+    pub fn of(f: &FunctionDecl) -> Scope {
+        let mut s = Scope::default();
+        for p in &f.sig.params {
+            s.set.insert(p.name.clone());
+            s.own.insert(p.name.clone());
+        }
+        s
+    }
+}
+
+fn function_effect(f: &FunctionDecl, world: &dyn World) -> Effect {
+    let mut scope = Scope::of(f);
+    stmts_effect(&f.body, &mut scope, world)
+}
+
+/// What statements do, one after another (`scope` learning which locals
+/// they set for sure).
+fn stmts_effect(stmts: &[Stmt], scope: &mut Scope, world: &dyn World) -> Effect {
+    let mut out = Effect::Pure;
+    for st in stmts {
+        out = out.max(stmt_effect(st, scope, world));
+        if out == Effect::Wait {
+            break;
+        }
+    }
+    out
+}
+
+fn stmt_effect(st: &Stmt, scope: &mut Scope, world: &dyn World) -> Effect {
+    match st {
+        Stmt::Local { name, initializer, is_array, .. } => {
+            scope.own.insert(name.clone());
+            let e = initializer.as_ref().map_or(Effect::Pure, |i| expr_effect(i, scope, world));
+            if initializer.is_some() || *is_array {
+                scope.set.insert(name.clone());
+            } else {
+                scope.set.remove(name);
+            }
+            e
+        }
+        Stmt::Set { name, index, op, value, .. } => {
+            if !scope.own.contains(name) {
+                return Effect::Write;
+            }
+            let mut e = expr_effect(value, scope, world);
+            if let Some(i) = index {
+                e = e.max(index_effect(i, scope, world));
+            }
+            if op.is_some() && !scope.set.contains(name) {
+                e = Effect::Write;
+            }
+            if index.is_none() {
+                scope.set.insert(name.clone());
+            }
+            e
+        }
+        Stmt::Call { name, args, .. } => call_effect(name, args, scope, world),
+        Stmt::If { branches, else_branch, .. } => {
+            let mut e = Effect::Pure;
+            for (cond, body) in branches {
+                e = e.max(expr_effect(cond, scope, world));
+                e = e.max(stmts_effect(body, &mut scope.clone(), world));
+            }
+            if let Some(body) = else_branch {
+                e = e.max(stmts_effect(body, &mut scope.clone(), world));
+            }
+            e
+        }
+        Stmt::Return { value, .. } => value.as_ref().map_or(Effect::Pure, |v| expr_effect(v, scope, world)),
+        // A loop may not end; the rest isn't worked out.
+        _ => Effect::Write,
+    }
+}
+
+fn call_effect(name: &str, args: &[Expr], scope: &Scope, world: &dyn World) -> Effect {
+    let mut e = world.effect(name).unwrap_or(Effect::Write);
+    for a in args {
+        e = e.max(expr_effect(a, scope, world));
+    }
+    e
+}
+
+/// An array's index read: a literal in its bounds (another may be out of
+/// them).
+fn index_effect(i: &Expr, scope: &Scope, world: &dyn World) -> Effect {
+    match i.kind {
+        ExprKind::IntLiteral(n) if (0..8191).contains(&n) => Effect::Pure,
+        _ => expr_effect(i, scope, world).max(Effect::Write),
+    }
+}
+
+/// What reading `e` does: a call's effect, a global's read, or `write`
+/// when it may stop the thread (a variable perhaps unset, a division by
+/// what may be zero).
+pub fn expr_effect(e: &Expr, scope: &Scope, world: &dyn World) -> Effect {
+    match &e.kind {
+        ExprKind::IntLiteral(_) | ExprKind::RealLiteral(_) | ExprKind::StringLiteral(_) | ExprKind::BoolLiteral(_) | ExprKind::Null | ExprKind::FuncRef(_) => Effect::Pure,
+        ExprKind::Var(n) => {
+            if scope.own.contains(n) {
+                if scope.set.contains(n) { Effect::Pure } else { Effect::Write }
+            } else {
+                match world.global_set(n) {
+                    Some(true) => Effect::Read,
+                    _ => Effect::Write,
+                }
+            }
+        }
+        ExprKind::ArrayAccess(n, i) => {
+            let e = index_effect(i, scope, world);
+            if scope.own.contains(n) { e } else { e.max(Effect::Read) }
+        }
+        ExprKind::Call(n, args) => call_effect(n, args, scope, world),
+        ExprKind::Unary(_, x) => expr_effect(x, scope, world),
+        ExprKind::Binary(a, op, b) => {
+            let mut e = expr_effect(a, scope, world).max(expr_effect(b, scope, world));
+            if matches!(op, BinOp::Div | BinOp::Mod) && !nonzero(b) {
+                e = e.max(Effect::Write);
+            }
+            e
+        }
+        _ => Effect::Write,
+    }
+}
+
+/// A literal that isn't zero.
+fn nonzero(e: &Expr) -> bool {
+    match e.kind {
+        ExprKind::IntLiteral(n) => n != 0,
+        ExprKind::RealLiteral(r) => r != 0.0,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+#[path = "effect.test.rs"]
+mod tests;

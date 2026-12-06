@@ -464,3 +464,11 @@ fn integer_overflow_says_what_the_game_reads() {
     assert!(d[1].1.contains("reads it as 1215752191"), "{d:?}");
     assert!(d[2].1.contains("reads it as 0"), "{d:?}");
 }
+
+#[test]
+fn a_value_nothing_reads_is_marked() {
+    let src = "function F takes integer d returns integer\n    local integer a = 0\n    local unit u = null\n    set a = d\n    set a = a + 1\n    set d = 2\n    set u = null\n    return d\nendfunction\n";
+    let diags = lint_src(src);
+    let lines: Vec<usize> = diags.iter().filter(|d| d.rule == rule::UNUSED_ASSIGNMENT).map(|d| d.line).collect();
+    assert_eq!(lines, vec![4, 5]);
+}

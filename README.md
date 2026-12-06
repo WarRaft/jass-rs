@@ -12,7 +12,9 @@ source with it).
   `lint_game.rs` (the game's rules, pjass's), `strict.rs`
   (`strict::check`: files glued as one script), `names.rs`
   (`Declarations::of`, `names::check`), `doc.rs` (doc comments),
-  `semantic.rs`, `format.rs`, `fix.rs` (fixes), `array_struct.rs`, `string_hash.rs`,
+  `semantic.rs`, `format.rs`, `fix.rs` (fixes), `effect.rs` (what a call
+  does: `@pure`, `@effect`), `declarations.rs` (the site's base, made by
+  `declarations.sh`), `array_struct.rs`, `string_hash.rs`,
   `query.rs`, `html.rs`, `printer.rs`, `main.rs`.
 - **Build / test:** `cargo test`; `UPDATE_SNAPSHOTS=1 cargo test --test
   html_snapshot`.
@@ -871,12 +873,44 @@ keys of `wc3.bni`'s `[fix]`, all on by default: see the
   outer of doubled ones. Never a call's or a cast's, never before `.` or
   `[`. The spaces inside them go too, and a space is left where two words
   would run together (`if(a)then` → `if a then`).
-- **An unused local** (`unused-local`): a local of a function's or
-  method's own statements that nothing in it names but its declaration
-  (any token of its name, a member's too, keeps it), alone on its line
-  without a comment, its value calling nothing and stopping no thread
-  (literals, `null`, `function F`, arithmetic of those but `/` and `%`;
-  a variable may be unset). Its line goes, and the proof is the program
-  without that local.
+- **An unused set** (`unused-set`): a value set to a local or a
+  parameter that nothing reads after (it's named only by sets to it and
+  what they set it to; when one of those reads it, all its sets go or
+  none). **An unused local** (`unused-local`): a local of a function's or
+  method's that nothing in it names but its declaration (any token of
+  its name, a member's too, keeps it). Either only when what it sets
+  does at most `@effect read` ([Effects](#effects)), and only a
+  statement alone on its line: the line goes, or, with a comment on it,
+  the statement and the comment stays. A handle's set to null goes only
+  with its local, all its sets and its value: the null lets the
+  object's id go (a local left holding a handle keeps it, the game's
+  leak). The proof is the program without them. The fixes run again
+  while they change something (a set gone may leave its local unused).
 - **An empty `else`** on a line of its own goes with its lines; one
   sharing a line, up to its `endif`. A comment inside keeps it.
+
+## Effects
+
+`effect.rs`: what a call does besides its value, the least first:
+`pure` (its value from its arguments), `read` (reads the game, changes
+nothing), `create` (makes an object and gives it), `write` (changes the
+game, or may stop the thread), `wait` (may give the thread up or run
+other code). Code doing at most `read` can go when nothing reads its
+value (`unused-set`, `unused-local`).
+
+- **Said by its doc comment:** `@pure` (jassdoc's) or `@effect <kind>`;
+  on the site the callouts `> [!PURE]`, `> [!EFFECT] read`. A native
+  that says neither is `write`: it's known once its post says.
+- **Worked out from code:** a function with neither tag, from its body
+  (`effect::infer`): its calls' effects, a global set (`write`), a loop
+  (`write`: it may not end), a variable perhaps unset read or a division
+  by what may be zero (`write`: the thread stops). One calling itself
+  stays `write`. Locals set where declared, arrays and parameters are
+  set; a local set before, on the way to the read, too.
+- **The game's** (`effect::game`): natives by their tags, Blizzard.j's
+  functions by their code, globals set when constant, arrays or given a
+  value; all from `declarations.rs`, **the site's base built in**:
+  `declarations.sh` downloads every declaration with its post
+  (`GET /api/declarations/all` of warraft.org) and writes it as Rust
+  (callouts made jassdoc's tags), so nothing needs the network. Run it,
+  then commit.

@@ -141,6 +141,11 @@ impl Doc {
 /// without the comment's marks. `None` when there's none.
 pub fn comment_above(src: &str, line: usize) -> Option<String> {
     let lines: Vec<&str> = parser_rs::lines::lines(src).collect();
+    comment_above_in(&lines, line)
+}
+
+/// [`comment_above`] over a file's lines, split once for many lookups.
+pub fn comment_above_in(lines: &[&str], line: usize) -> Option<String> {
     let above = &lines[..line.saturating_sub(1).min(lines.len())];
     let last = above.last()?.trim();
     if last.ends_with("*/") {
