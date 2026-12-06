@@ -421,3 +421,10 @@ fn a_module_sees_its_struct_s_members() {
     let syms = crate::symbols_around(src, crate::Dialect::VJass, &around);
     assert_eq!((kind(&syms, "step"), kind(&syms, "gone")), (Some(Scope::Member), Some(Scope::Member)));
 }
+
+#[test]
+fn a_strings_markup_is_highlighted() {
+    let src = "function F takes nothing returns nothing\n    call BJDebugMsg(\"|cffffcc00%s|r\")\nendfunction\n";
+    let got: Vec<(usize, usize, T)> = semantic_tokens(src).iter().filter(|t| t.line == 2 && t.start_col >= 21).map(|t| (t.start_col, t.end_col, t.ty)).collect();
+    assert_eq!(got, vec![(21, 22, T::String), (22, 32, T::Keyword), (32, 34, T::Parameter), (34, 36, T::Keyword), (36, 37, T::String)]);
+}

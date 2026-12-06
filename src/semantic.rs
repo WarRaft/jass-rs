@@ -62,9 +62,27 @@ pub type Around = HashMap<String, HashSet<String>>;
 /// modules here ([`Around`]).
 pub fn semantic_tokens_and_symbols_around(src: &str, dialect: Dialect, around: &Around) -> (Vec<SemanticToken>, Vec<Occurrence>) {
     let lexed = parser_rs::tokenize_lossy(src, dialect.spec());
+    let starts = parser_rs::lines::line_starts(src);
+    let line_of = |n: usize| -> Option<&str> {
+        let s = *starts.get(n.checked_sub(1)?)?;
+        let e = starts.get(n).copied().unwrap_or(src.len());
+        Some(src[s..e].trim_end_matches(['\r', '\n']))
+    };
     let mut out = comment_tokens(&lexed.comments, src);
     let mut symbols = Vec::new();
     Classifier::new(&lexed.tokens, around).run(&mut out, &mut symbols);
+    // A string's markup (`|cAARRGGBB`, `|r`, `%s` ...): its pieces.
+    let out: Vec<SemanticToken> = out
+        .into_iter()
+        .flat_map(|t| {
+            let marked = (t.ty == T::String && t.end_line == t.line && (src.contains('|') || src.contains('%')))
+                .then(|| line_of(t.line))
+                .flatten()
+                .filter(|l| l[l.char_indices().nth(t.start_col - 1).map_or(l.len(), |(i, _)| i)..].starts_with('"'))
+                .and_then(|l| parser_rs::markup::marked_tokens(l, t.line, t.start_col, t.end_col, 1, T::String, t.mods));
+            marked.unwrap_or_else(|| vec![t])
+        })
+        .collect();
     (out, symbols)
 }
 
