@@ -10,6 +10,11 @@ fn the_games_natives_by_their_tags() {
     assert_eq!(game().effect("Sin"), Some(Effect::Pure));
     // A native its post says nothing of does anything.
     assert_eq!(game().effect("KillUnit"), Some(Effect::Write));
+    // Blizzard.j's globals: set when declared with a value.
+    assert_eq!(game().global_set("bj_DEGTORAD"), Some(true));
+    assert_eq!(game().global_set("bj_lastCreatedUnit"), Some(true));
+    // Blizzard.j's functions from their code: CosBJ only reads.
+    assert!(game().effect("CosBJ").is_some_and(|e| e.droppable()), "{:?}", game().effect("CosBJ"));
 }
 
 #[test]
