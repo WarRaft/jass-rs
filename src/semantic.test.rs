@@ -428,3 +428,10 @@ fn a_strings_markup_is_highlighted() {
     let got: Vec<(usize, usize, T)> = semantic_tokens(src).iter().filter(|t| t.line == 2 && t.start_col >= 21).map(|t| (t.start_col, t.end_col, t.ty)).collect();
     assert_eq!(got, vec![(21, 22, T::String), (22, 32, T::Keyword), (32, 34, T::Parameter), (34, 36, T::Keyword), (36, 37, T::String)]);
 }
+
+#[test]
+fn a_trigstr_in_a_string_is_a_macro() {
+    let src = "function F takes nothing returns nothing\n    call SetMapName(\"TRIGSTR_001\")\nendfunction\n";
+    let got: Vec<(usize, usize, T)> = semantic_tokens(src).iter().filter(|t| t.line == 2 && t.start_col >= 21).map(|t| (t.start_col, t.end_col, t.ty)).collect();
+    assert_eq!(got, vec![(21, 22, T::String), (22, 33, T::Macro), (33, 34, T::String)]);
+}

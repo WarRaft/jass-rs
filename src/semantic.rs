@@ -71,11 +71,11 @@ pub fn semantic_tokens_and_symbols_around(src: &str, dialect: Dialect, around: &
     let mut out = comment_tokens(&lexed.comments, src);
     let mut symbols = Vec::new();
     Classifier::new(&lexed.tokens, around).run(&mut out, &mut symbols);
-    // A string's markup (`|cAARRGGBB`, `|r`, `%s` ...): its pieces.
+    // A string's markup (`|cAARRGGBB`, `|r`, `%s`, `TRIGSTR_1` ...): its pieces.
     let out: Vec<SemanticToken> = out
         .into_iter()
         .flat_map(|t| {
-            let marked = (t.ty == T::String && t.end_line == t.line && (src.contains('|') || src.contains('%')))
+            let marked = (t.ty == T::String && t.end_line == t.line && (src.contains('|') || src.contains('%') || src.contains("TRIGSTR_")))
                 .then(|| line_of(t.line))
                 .flatten()
                 .filter(|l| l[l.char_indices().nth(t.start_col - 1).map_or(l.len(), |(i, _)| i)..].starts_with('"'))
