@@ -883,7 +883,11 @@ keys of `wc3.bni`'s `[fix]`, all on by default: see the
   an operand of `and` / `or` (or one first in a group) with neither at
   its top, everything else binding tighter (`(a <= x) and (x <= b)` →
   `a <= x and x <= b`; `(a and b) or c` keeps them: `and` binds looser
-  than `or`); and the outer of doubled ones. Never a call's or a cast's, never before `.` or
+  than `or`); around `or`s with no `and` there too (`(a or b) or c`,
+  `(a or b) and c` → `a or b and c`), around `and`s with no `or` only
+  between `and`s; and the outer of doubled ones. The proof reads a chain
+  of `or` (of `and`) as one node however it's grouped (`render`): the
+  same operands left to right, the same value. Never a call's or a cast's, never before `.` or
   `[`. The spaces inside them go too, and a space is left where two words
   would run together (`if(a)then` → `if a then`, `x)and(y` →
   `x and y`). `empty-then`'s `not (` gets one too (`if(` → `if not (`).

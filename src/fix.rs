@@ -239,7 +239,23 @@ fn render_inv(tree: &parser_rs::Node, gone: &[usize], inv: &[(usize, Inv)]) -> S
             }
             _ => node,
         };
-        for child in &node.children {
+        // `a or (b or c)` and `(a or b) or c` are one: a chain of `or`
+        // (of `and`) as one node of its operands, left to right.
+        let chain;
+        let children = if node.label == "Binary Or" || node.label == "Binary And" {
+            fn flat<'a>(n: &'a parser_rs::Node, op: &str, out: &mut Vec<&'a parser_rs::Node>) {
+                for c in &n.children {
+                    if c.label == op { flat(c, op, out) } else { out.push(c) }
+                }
+            }
+            let mut v = Vec::new();
+            flat(node, &node.label, &mut v);
+            chain = v.into_iter().cloned().collect::<Vec<_>>();
+            &chain
+        } else {
+            &node.children
+        };
+        for child in children {
             // An `else` left with nothing (all it had taken) is none.
             if taken(child) || (child.label == "Else" && child.children.iter().all(taken)) {
                 continue;
@@ -812,17 +828,29 @@ fn parentheses(toks: &[&Token], text: &Text) -> Vec<Place> {
         // else binds tighter (`and` looser than `or`, both looser than a
         // comparison), so `(a <= x) and (x <= b)` needs none.
         let logic = |t: Option<&&Token>| t.is_some_and(|t| matches!(t.kind, TokenKind::Keyword(Kw::And | Kw::Or) | TokenKind::Punct(Punct::AndAnd | Punct::OrOr)));
-        let operand = (starts || logic(prev.as_ref()) || is_punct(prev.as_ref(), Punct::LParen)) && (ends || logic(next)) && c > o + 1 && {
-            let mut depth = 0i32;
-            toks[o + 1..c].iter().all(|t| {
-                match t.kind {
-                    TokenKind::Punct(Punct::LParen | Punct::LBracket) => depth += 1,
-                    TokenKind::Punct(Punct::RParen | Punct::RBracket) => depth -= 1,
-                    _ => {}
-                }
-                depth > 0 || !logic(Some(&t))
-            })
-        };
+        // With `or`s at its top and no `and`, too: `or` binds tighter
+        // than `and` and a chain of `or` is one however grouped. With
+        // `and`s and no `or`, only between `and`s (`x or (a and b)` isn't
+        // `x or a and b`).
+        let is_and = |t: Option<&&Token>| t.is_some_and(|t| matches!(t.kind, TokenKind::Keyword(Kw::And) | TokenKind::Punct(Punct::AndAnd)));
+        let (mut ors, mut ands, mut depth) = (false, false, 0i32);
+        for t in &toks[o + 1..c] {
+            match t.kind {
+                TokenKind::Punct(Punct::LParen | Punct::LBracket) => depth += 1,
+                TokenKind::Punct(Punct::RParen | Punct::RBracket) => depth -= 1,
+                _ if depth > 0 => {}
+                _ if is_and(Some(t)) => ands = true,
+                _ if logic(Some(t)) => ors = true,
+                _ => {}
+            }
+        }
+        let first = starts || is_punct(prev.as_ref(), Punct::LParen);
+        let operand = c > o + 1
+            && match (ors, ands) {
+                (_, false) => (first || logic(prev.as_ref())) && (ends || logic(next)),
+                (false, true) => (first || is_and(prev.as_ref())) && (ends || is_and(next)),
+                (true, true) => false,
+            };
         if !(whole || operand || one_operand(toks, o + 1, c, &close, &bracket)) {
             continue;
         }

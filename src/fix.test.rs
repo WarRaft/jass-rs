@@ -224,3 +224,12 @@ fn an_empty_then_after_if_with_no_space() {
     let src = "function F takes real x, real y returns nothing\n    if(0 <= x)and(x <= 1)then\n    else\n        call KillUnit(null)\n    endif\nendfunction\n";
     assert_eq!(text(src, Dialect::Strict), "function F takes real x, real y returns nothing\n    if not (0 <= x and x <= 1) then\n        call KillUnit(null)\n    endif\nendfunction\n");
 }
+
+#[test]
+fn parentheses_round_a_chain_of_or_in_or_go() {
+    let src = "function F takes integer id, boolean a, boolean b, boolean c returns boolean\n    if ((a or b) or (id == 1 or id == 2)) and id != 3 then\n        return a and (b and c)\n    endif\n    return a or (b and c) or (a or c) and b\nendfunction\n";
+    assert_eq!(
+        text(src, Dialect::Strict),
+        "function F takes integer id, boolean a, boolean b, boolean c returns boolean\n    if a or b or id == 1 or id == 2 and id != 3 then\n        return a and b and c\n    endif\n    return a or (b and c) or a or c and b\nendfunction\n"
+    );
+}
