@@ -880,12 +880,15 @@ keys of `wc3.bni`'s `[fix]`, all on by default: see the
 - **Parentheses** go around a whole condition (`if`, `elseif`,
   `exitwhen`), value (`return`, `=`, `+=`), index or argument; around one
   operand (a name, a literal, `function F`, a call, an element); around
-  an operand of `and` / `or` (or one first in a group) with neither at
-  its top, everything else binding tighter (`(a <= x) and (x <= b)` →
-  `a <= x and x <= b`; `(a and b) or c` keeps them: `and` binds looser
-  than `or`); around `or`s with no `and` there too (`(a or b) or c`,
-  `(a or b) and c` → `a or b and c`), around `and`s with no `or` only
-  between `and`s; and the outer of doubled ones. The proof reads a chain
+  an operand whose loosest operator binds tighter than those at either
+  side (levels, loosest first: `and`, `or`, `==` `!=`, `<` `>` `<=` `>=`,
+  `+` `-`, `*` `/`): `((a - b) * c) + d` → `(a - b) * c + d`,
+  `(a <= x) and (x <= b)` → `a <= x and x <= b`, `(a or b) and c` →
+  `a or b and c`; `(a and b) or c`, `x * (y + z)` keep them. A right
+  neighbour of the same level is no matter (all go left to right:
+  `(a - b) - c` → `a - b - c`); a left one only in a chain of `or` or of
+  `and` (`a or (b or c)`), never `a - (b - c)`. A sign first after an
+  operator keeps them (`a - (-b)`). And the outer of doubled ones. The proof reads a chain
   of `or` (of `and`) as one node however it's grouped (`render`): the
   same operands left to right, the same value. Never a call's or a cast's, never before `.` or
   `[`. The spaces inside them go too, and a space is left where two words

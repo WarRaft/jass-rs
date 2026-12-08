@@ -233,3 +233,12 @@ fn parentheses_round_a_chain_of_or_in_or_go() {
         "function F takes integer id, boolean a, boolean b, boolean c returns boolean\n    if a or b or id == 1 or id == 2 and id != 3 then\n        return a and b and c\n    endif\n    return a or (b and c) or a or c and b\nendfunction\n"
     );
 }
+
+#[test]
+fn parentheses_round_what_binds_tighter_go() {
+    let src = "function F takes real x, real y, real xt, real yt returns real\n    local real a = ((xt - x) * (xt - x)) + ((yt - y) * (yt - y))\n    local real b = x - (y - xt)\n    local real c = (x - y) - xt\n    local real d = x * (y + xt)\n    local real e = -(x * y)\n    local real f = x / (y * xt)\n    return SquareRoot(((xt - x) * (xt - x)) + ((yt - y) * (yt - y))) + a + b + c + d + e + f\nendfunction\n";
+    assert_eq!(
+        text(src, Dialect::Strict),
+        "function F takes real x, real y, real xt, real yt returns real\n    local real a = (xt - x) * (xt - x) + (yt - y) * (yt - y)\n    local real b = x - (y - xt)\n    local real c = x - y - xt\n    local real d = x * (y + xt)\n    local real e = -(x * y)\n    local real f = x / (y * xt)\n    return SquareRoot((xt - x) * (xt - x) + (yt - y) * (yt - y)) + a + b + c + d + e + f\nendfunction\n"
+    );
+}

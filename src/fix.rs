@@ -63,7 +63,7 @@ pub const FIXES: &[FixKind] = &[
         name: "redundant-parentheses",
         strict: true,
         rule: None,
-        does: "parentheses around a whole condition, value, index or argument, around one operand, around an operand of and/or with neither inside, or doubled, removed",
+        does: "parentheses around a whole condition, value, index or argument, around one operand, around an operand binding tighter than its neighbours, or doubled, removed",
     },
     FixKind { name: "redundant-call", strict: false, rule: Some(parser_rs::rule::IMPLICIT_KEYWORD), does: "'call' before a call removed" },
     FixKind { name: "redundant-set", strict: false, rule: Some(parser_rs::rule::IMPLICIT_KEYWORD), does: "'set' before an assignment removed" },
@@ -824,33 +824,50 @@ fn parentheses(toks: &[&Token], text: &Text) -> Vec<Place> {
             ) || (p.kind == TokenKind::Punct(Punct::LParen) && !group(o - 1))
         });
         let whole = starts && ends && !c.eq(&(o + 1));
-        // An operand of `and` / `or` with neither at its top: everything
-        // else binds tighter (`and` looser than `or`, both looser than a
-        // comparison), so `(a <= x) and (x <= b)` needs none.
-        let logic = |t: Option<&&Token>| t.is_some_and(|t| matches!(t.kind, TokenKind::Keyword(Kw::And | Kw::Or) | TokenKind::Punct(Punct::AndAnd | Punct::OrOr)));
-        // With `or`s at its top and no `and`, too: `or` binds tighter
-        // than `and` and a chain of `or` is one however grouped. With
-        // `and`s and no `or`, only between `and`s (`x or (a and b)` isn't
-        // `x or a and b`).
-        let is_and = |t: Option<&&Token>| t.is_some_and(|t| matches!(t.kind, TokenKind::Keyword(Kw::And) | TokenKind::Punct(Punct::AndAnd)));
-        let (mut ors, mut ands, mut depth) = (false, false, 0i32);
-        for t in &toks[o + 1..c] {
-            match t.kind {
+        // An operand whose loosest operator binds tighter than those at
+        // either side: `((a - b) * c) + d`, `(a <= x) and (x <= b)`. JASS:
+        // `and` loosest, then `or`, `==` `!=`, `<` `>` `<=` `>=`, `+` `-`,
+        // `*` `/`. All are read left to right, so a right neighbour of the
+        // same level is no matter (`(a - b) - c`); a left one is only for
+        // a chain of `or` or of `and` (the proof reads one however grouped),
+        // never `a - (b - c)`.
+        let value = |t: &Token| match &t.kind {
+            TokenKind::Ident(_) | TokenKind::Int(_) | TokenKind::Real(_) | TokenKind::Str(_) => true,
+            TokenKind::Punct(p) => matches!(p, Punct::RParen | Punct::RBracket),
+            TokenKind::Keyword(k) => matches!(k, Kw::True | Kw::False | Kw::Null),
+            _ => false,
+        };
+        // The level of toks[i] as a binary operator (a `+` `-` after no
+        // value is a sign).
+        let level = |i: usize| -> Option<u8> {
+            Some(match toks[i].kind {
+                TokenKind::Keyword(Kw::And) | TokenKind::Punct(Punct::AndAnd) => 1,
+                TokenKind::Keyword(Kw::Or) | TokenKind::Punct(Punct::OrOr) => 2,
+                TokenKind::Punct(Punct::EqEq | Punct::NotEq) => 3,
+                TokenKind::Punct(Punct::Lt | Punct::Gt | Punct::LtEq | Punct::GtEq) => 4,
+                TokenKind::Punct(Punct::Plus | Punct::Minus) if i > 0 && value(toks[i - 1]) => 5,
+                TokenKind::Punct(Punct::Star | Punct::Slash | Punct::Percent) => 6,
+                _ => return None,
+            })
+        };
+        let (mut inner, mut depth) = (7u8, 0i32);
+        for i in o + 1..c {
+            match toks[i].kind {
                 TokenKind::Punct(Punct::LParen | Punct::LBracket) => depth += 1,
                 TokenKind::Punct(Punct::RParen | Punct::RBracket) => depth -= 1,
                 _ if depth > 0 => {}
-                _ if is_and(Some(t)) => ands = true,
-                _ if logic(Some(t)) => ors = true,
-                _ => {}
+                _ => inner = inner.min(level(i).unwrap_or(7)),
             }
         }
         let first = starts || is_punct(prev.as_ref(), Punct::LParen);
+        let left = if first { Some(0) } else { o.checked_sub(1).and_then(level) };
+        let right = if ends { Some(0) } else { level(c + 1).filter(|_| c + 1 < toks.len()) };
+        // `a - (-b)` keeps them: `a - -b`, `--b` read badly.
+        let signed = matches!(toks[o + 1].kind, TokenKind::Punct(Punct::Plus | Punct::Minus));
         let operand = c > o + 1
-            && match (ors, ands) {
-                (_, false) => (first || logic(prev.as_ref())) && (ends || logic(next)),
-                (false, true) => (first || is_and(prev.as_ref())) && (ends || is_and(next)),
-                (true, true) => false,
-            };
+            && !(signed && left.is_some_and(|l| l > 0))
+            && left.is_some_and(|l| inner > l || (inner == l && inner <= 2))
+            && right.is_some_and(|r| inner >= r);
         if !(whole || operand || one_operand(toks, o + 1, c, &close, &bracket)) {
             continue;
         }
