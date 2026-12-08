@@ -242,3 +242,25 @@ fn parentheses_round_what_binds_tighter_go() {
         "function F takes real x, real y, real xt, real yt returns real\n    local real a = (xt - x) * (xt - x) + (yt - y) * (yt - y)\n    local real b = x - (y - xt)\n    local real c = x - y - xt\n    local real d = x * (y + xt)\n    local real e = -(x * y)\n    local real f = x / (y * xt)\n    return SquareRoot((xt - x) * (xt - x) + (yt - y) * (yt - y)) + a + b + c + d + e + f\nendfunction\n"
     );
 }
+
+#[test]
+fn actions_at_lines() {
+    let src = "function F takes nothing returns nothing\n    if (1 < 2) then\n        call F()\n    else\n    endif\n    if (2 < 3) then\n        call F()\n    endif\nendfunction\n";
+    let names = |from, to| actions(src, Dialect::Strict, |_| true, from, to).iter().map(|a| a.kind.name).collect::<Vec<_>>();
+    // Line 2: its parentheses; line 4: the empty else; line 6 the second if's.
+    assert_eq!(names(2, 2), vec!["redundant-parentheses"]);
+    assert_eq!(names(4, 4), vec!["empty-else"]);
+    // Over lines: one action a fix, all its places there.
+    assert_eq!(names(1, 9), vec!["empty-else", "redundant-parentheses"]);
+    let both = actions(src, Dialect::Strict, |_| true, 1, 9).into_iter().find(|a| a.kind.name == "redundant-parentheses").unwrap();
+    assert_eq!(apply_edits(src, &both.edits), src.replace("(1 < 2)", "1 < 2").replace("(2 < 3)", "2 < 3"));
+    let a = &actions(src, Dialect::Strict, |_| true, 6, 6)[0];
+    assert_eq!(apply_edits(src, &a.edits), src.replace("if (2 < 3) then", "if 2 < 3 then"));
+    // Off: none.
+    assert!(actions(src, Dialect::Strict, |k| k.name != "redundant-parentheses", 2, 2).is_empty());
+}
+
+#[test]
+fn every_fix_has_a_title() {
+    assert!(FIXES.iter().all(|k| k.title() != k.does), "{:?}", FIXES.iter().filter(|k| k.title() == k.does).map(|k| k.name).collect::<Vec<_>>());
+}

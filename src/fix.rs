@@ -77,6 +77,26 @@ pub const FIXES: &[FixKind] = &[
 ];
 
 /// The fix named `name`.
+impl FixKind {
+    /// What it does in a few words: an action's title (the editor's light
+    /// bulb).
+    pub fn title(&self) -> &'static str {
+        match self.name {
+            "empty-if" => "Remove the empty 'if'",
+            "empty-then" => "Turn the condition round and drop the empty 'then'",
+            "empty-else" => "Remove the empty 'else'",
+            "unused-set" => "Remove the value nothing reads",
+            "unused-local" => "Remove the unused local",
+            "redundant-parentheses" => "Remove the redundant parentheses",
+            "redundant-call" => "Remove 'call'",
+            "redundant-set" => "Remove 'set'",
+            "redundant-local" => "Remove 'local'",
+            "redundant-nothing" => "Remove 'takes nothing' and 'returns nothing'",
+            _ => self.does,
+        }
+    }
+}
+
 pub fn kind(name: &str) -> Option<&'static FixKind> {
     FIXES.iter().find(|f| f.name == name)
 }
@@ -113,27 +133,8 @@ pub fn fix(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool) -> Fixed 
             // What the fixed text must mean: the program, but for the lines
             // the places take out of it (an unused local's).
             let old = places.iter().any(|p| p.gone.is_some() || p.inv.is_some()).then(|| tree(&out.text, dialect)).flatten();
-            let keeps = |fixed: &str, chosen: &[&Place]| {
-                let gone: Vec<usize> = chosen.iter().filter_map(|p| p.gone).collect();
-                let inv: Vec<(usize, Inv)> = chosen.iter().filter_map(|p| p.inv).collect();
-                let want = match &old {
-                    Some(t) if !gone.is_empty() || !inv.is_empty() => render_inv(t, &gone, &inv),
-                    _ => want.clone(),
-                };
-                meaning(fixed, dialect, &[]).as_ref() == Some(&want)
-            };
-            let made = |chosen: &[&Place]| {
-                let mut edits = text.deletions(chosen.iter().flat_map(|p| p.chars.iter().copied()).collect());
-                for p in chosen {
-                    for (from, to, t) in &p.repl {
-                        let (sl, sc) = text.pos(*from);
-                        let (el, ec) = text.pos(*to);
-                        edits.push(Edit { span: Span::new(sl, sc, el, ec), text: t.clone() });
-                    }
-                }
-                edits.sort_by_key(|e| (e.span.start_line, e.span.start_col, e.span.end_line, e.span.end_col));
-                apply_edits(&out.text, &edits)
-            };
+            let keeps = |fixed: &str, chosen: &[&Place]| keeps(fixed, dialect, old.as_ref(), &want, chosen);
+            let made = |chosen: &[&Place]| apply_edits(&out.text, &edits(&text, chosen));
             let every: Vec<&Place> = places.iter().collect();
             let all = made(&every);
             let (fixed, n) = if keeps(&all, &every) {
@@ -165,6 +166,88 @@ pub fn fix(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool) -> Fixed 
         }
     }
     out
+}
+
+/// A fix that can be made alone at some lines (the editor's light bulb):
+/// its kind and its edits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Action {
+    pub kind: &'static FixKind,
+    pub edits: Vec<Edit>,
+}
+
+/// The fixes `on` says are on that change lines `from..=to` of `src`
+/// (from 1): one action a fix, its places there proved as `fix` proves
+/// them (the file with them made means the same: all together, else one
+/// by one, those that keep it). In `FIXES`' order.
+pub fn actions(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, from: usize, to: usize) -> Vec<Action> {
+    let mut out = Vec::new();
+    let text = Text::new(src);
+    // Read only when some place is there: most lines have none.
+    let mut want: Option<Option<String>> = None;
+    let mut old = None;
+    let read = Read::new(src, dialect, Some((from, to)));
+    for kind in FIXES {
+        if (!kind.strict && dialect == Dialect::Strict) || !on(kind) {
+            continue;
+        }
+        let all = places_in(kind.name, src, &text, dialect, &read);
+        let here: Vec<&Place> = all
+            .iter()
+            .filter(|p| p.chars.iter().chain(p.repl.iter().map(|(a, _, _)| a)).any(|&i| (from..=to).contains(&text.pos(i).0)))
+            .collect();
+        if here.is_empty() {
+            continue;
+        }
+        let Some(want) = want.get_or_insert_with(|| meaning(src, dialect, &[])).clone() else { return out };
+        if here.iter().any(|p| p.gone.is_some() || p.inv.is_some()) && old.is_none() {
+            old = tree(src, dialect);
+        }
+        let proved = |chosen: &[&Place]| keeps(&apply_edits(src, &edits(&text, chosen)), dialect, old.as_ref(), &want, chosen);
+        let kept = if proved(&here) {
+            here
+        } else {
+            let mut kept: Vec<&Place> = Vec::new();
+            for p in here.into_iter().take(ONE_BY_ONE) {
+                kept.push(p);
+                if !proved(&kept) {
+                    kept.pop();
+                }
+            }
+            kept
+        };
+        if !kept.is_empty() {
+            out.push(Action { kind, edits: edits(&text, &kept) });
+        }
+    }
+    out
+}
+
+/// Whether `fixed` means what the program did (`want`, its meaning
+/// before), but for what the places `chosen` take out or turn round of its
+/// tree `old`.
+fn keeps(fixed: &str, dialect: Dialect, old: Option<&parser_rs::Node>, want: &str, chosen: &[&Place]) -> bool {
+    let gone: Vec<usize> = chosen.iter().filter_map(|p| p.gone).collect();
+    let inv: Vec<(usize, Inv)> = chosen.iter().filter_map(|p| p.inv).collect();
+    let want = match old {
+        Some(t) if !gone.is_empty() || !inv.is_empty() => render_inv(t, &gone, &inv),
+        _ => want.to_string(),
+    };
+    meaning(fixed, dialect, &[]).as_ref() == Some(&want)
+}
+
+/// The edits making the places `chosen`, in order.
+fn edits(text: &Text, chosen: &[&Place]) -> Vec<Edit> {
+    let mut edits = text.deletions(chosen.iter().flat_map(|p| p.chars.iter().copied()).collect());
+    for p in chosen {
+        for (from, to, t) in &p.repl {
+            let (sl, sc) = text.pos(*from);
+            let (el, ec) = text.pos(*to);
+            edits.push(Edit { span: Span::new(sl, sc, el, ec), text: t.clone() });
+        }
+    }
+    edits.sort_by_key(|e| (e.span.start_line, e.span.start_col, e.span.end_line, e.span.end_col));
+    edits
 }
 
 /// A place a fix changes: the characters it deletes, and the line of a
@@ -301,13 +384,46 @@ fn turn(node: &parser_rs::Node, how: Inv) -> parser_rs::Node {
 /// The places fix `name` changes in `src`, each the characters it
 /// deletes, found by tokens: what the result means is checked by `fix`.
 fn places(name: &str, src: &str, text: &Text, dialect: Dialect) -> Vec<Place> {
-    let lexed = tokenize_lossy(src, dialect.spec());
+    places_in(name, src, text, dialect, &Read::new(src, dialect, None))
+}
+
+/// A file read once for every fix's places: its tokens, its program (when
+/// a fix needs it), and the lines asked for (`actions`'): only the
+/// functions on them are looked into by the fixes that read the program.
+struct Read {
+    lexed: parser_rs::Lexed,
+    program: std::cell::OnceCell<Option<crate::ast::Program>>,
+    within: Option<(usize, usize)>,
+}
+
+impl Read {
+    fn new(src: &str, dialect: Dialect, within: Option<(usize, usize)>) -> Self {
+        Read { lexed: tokenize_lossy(src, dialect.spec()), program: std::cell::OnceCell::new(), within }
+    }
+
+    fn program(&self, src: &str, dialect: Dialect) -> Option<&crate::ast::Program> {
+        self.program.get_or_init(|| crate::parse_with(src, dialect).ok()).as_ref()
+    }
+
+    /// Whether function `f` (its tokens `toks`) is on the lines asked for.
+    fn wanted(&self, f: &crate::ast::FunctionDecl, toks: &[&Token]) -> bool {
+        let Some((from, to)) = self.within else { return true };
+        let first = toks.partition_point(|t| t.line < f.sig.line);
+        let end = toks[first..].iter().find(|t| matches!(t.kind, TokenKind::Keyword(Kw::EndFunction))).map_or(usize::MAX, |t| t.line);
+        f.sig.line <= to && end >= from
+    }
+}
+
+fn places_in(name: &str, src: &str, text: &Text, dialect: Dialect, read: &Read) -> Vec<Place> {
+    let lexed = &read.lexed;
     let toks: Vec<&Token> = lexed.tokens.iter().filter(|t| !matches!(t.kind, TokenKind::Eof)).collect();
     if name == "unused-local" || name == "unused-set" {
-        return dead(name, src, &toks, &lexed.comments, text, dialect);
+        let Some(program) = read.program(src, dialect) else { return Vec::new() };
+        return dead(name, src, &toks, &lexed.comments, text, program, read);
     }
     if name == "empty-if" || name == "empty-then" {
-        return ifs(name, src, &toks, &lexed.comments, text, dialect);
+        let Some(program) = read.program(src, dialect) else { return Vec::new() };
+        return ifs(name, src, &toks, &lexed.comments, text, program, read);
     }
     let found = match name {
         "empty-else" => empty_else(&toks, &lexed.comments, text),
@@ -327,13 +443,16 @@ fn places(name: &str, src: &str, text: &Text, dialect: Dialect) -> Vec<Place> {
 /// [`Effect::Read`]. Each is a statement alone on its line (a comment
 /// there kept, the line with it), in a function of the file (a method's
 /// isn't worked out).
-fn dead(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, dialect: Dialect) -> Vec<Place> {
+fn dead(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, program: &crate::ast::Program, read: &Read) -> Vec<Place> {
     use crate::ast::Stmt;
     use crate::effect::{Code, Scope, expr_effect, game};
-    let Ok(program) = crate::parse_with(src, dialect) else { return Vec::new() };
-    let world = Code::new(&program, Some(src), game());
     let mut found = Vec::new();
     collect_functions(&program.items, &mut found);
+    found.retain(|f| read.wanted(f, toks));
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let world = Code::new(program, Some(src), game());
     let mut out = Vec::new();
     for f in &found {
         // The function's tokens: from its line to its end.
@@ -443,13 +562,16 @@ fn collect_functions(items: &[crate::ast::TopLevel], out: &mut Vec<crate::ast::F
 /// with nothing before its `else` (no `elseif`, no comment between
 /// `then` and `else`), what's from `then`'s end to `else`'s going and
 /// its condition turned round.
-fn ifs(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, dialect: Dialect) -> Vec<Place> {
+fn ifs(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, program: &crate::ast::Program, read: &Read) -> Vec<Place> {
     use crate::ast::{ExprKind, Stmt, TopLevel};
     use crate::effect::{Code, Scope, expr_effect, game};
-    let Ok(program) = crate::parse_with(src, dialect) else { return Vec::new() };
-    let world = Code::new(&program, Some(src), game());
     let mut found = Vec::new();
     collect_functions(&program.items, &mut found);
+    found.retain(|f| read.wanted(f, toks));
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let world = Code::new(program, Some(src), game());
     // The file's globals' and functions' types (the game's after).
     let mut types: HashMap<String, String> = HashMap::new();
     let mut returns: HashMap<String, Option<String>> = HashMap::new();

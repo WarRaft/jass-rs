@@ -863,6 +863,12 @@ made, and how many places each changed. Each fix is named (`FIXES`, the
 keys of `wc3.bni`'s `[fix]`, all on by default: see the
 [`wc3-rs` README](../wc3-rs/README.md#fixes)).
 
+`fix::actions(src, dialect, on, from, to)`: the editor's light bulb, the
+fixes that change lines `from..=to`, one action a fix (its title
+`FixKind::title`), proved as `fix` proves them. The file is read once for
+all of them, and the fixes that read the program (`empty-if`,
+`empty-then`, `unused-*`) look only into the functions on those lines.
+
 - **One meaning only.** A fix is found by tokens, then proved: the file
   fixed must parse in its dialect to the same program (its tree, lines
   and empty `else`s aside). Of a fix whose places together don't, those
