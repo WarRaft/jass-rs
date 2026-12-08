@@ -846,6 +846,15 @@ code of their place) move with their opening directive. The lines a
 string goes on into stay. The game's `Blizzard.j`, formatted with four
 spaces, changes only its tabs and its blank lines' spaces.
 
+Within a line (`spacing`) only spaces are added: one where a binary
+operator (`+ - * / = == != < > <= >=`, jass-vm's `&& || += -=`) or the
+word after a comma touches its neighbour: `set d=(x-a)*(x-a)` becomes
+`set d = (x - a) * (x - a)`, `f(a,b)` `f(a, b)`. A `+` or `-` with no
+value before it on its line is unary and keeps its operand (`-1`,
+`(-x)`, `return -x`, `a - -1`); spaces already there (an alignment)
+stay; strings, comments and embedded blocks (`//! textmacro`, `//!
+zinc`) aren't touched.
+
 ## Fixes
 
 `fix::fix(src, dialect, on)`: the file with every fix `on` lets through

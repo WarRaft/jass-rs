@@ -177,3 +177,25 @@ fn an_unclosed_block_and_a_stray_end() {
 fn an_unterminated_zinc_block_goes_to_the_end() {
     assert_eq!(fmt("//! zinc\nlibrary A {\nx;\n", Dialect::VJass), "//! zinc\nlibrary A {\n    x;\n");
 }
+
+#[test]
+fn spaces_operators_and_commas() {
+    let src = "function F takes nothing returns nothing\nset dist=SquareRoot((GetUnitX(u)-x)*(GetUnitX(u)-x)+(GetUnitY(u)-y)*(GetUnitY(u)-y))\ncall F(a,b,-1)\nreturn -x\nendfunction\n";
+    let want = "function F takes nothing returns nothing\n    set dist = SquareRoot((GetUnitX(u) - x) * (GetUnitX(u) - x) + (GetUnitY(u) - y) * (GetUnitY(u) - y))\n    call F(a, b, -1)\n    return -x\nendfunction\n";
+    assert_eq!(fmt(src, Dialect::JassVm), want);
+}
+
+#[test]
+fn spacing_keeps_unary_signs_and_spaces_there() {
+    let src = "set x = a - -1\nset y=(-a)*-b\nset z = a  +  b\nif x>=1 and y!=2 then\nendif\nset s=\"a+b,c\" // x+y,z\n";
+    let want = "set x = a - -1\nset y = (-a) * -b\nset z = a  +  b\nif x >= 1 and y != 2 then\nendif\nset s = \"a+b,c\" // x+y,z\n";
+    assert_eq!(fmt(src, Dialect::JassVm), want);
+}
+
+#[test]
+fn spacing_leaves_embedded_blocks() {
+    let src = "//! textmacro T\nset x=$A$+1\n//! endtextmacro\nset y=1\n";
+    let out = fmt(src, Dialect::VJass);
+    assert!(out.contains("set x=$A$+1"), "{out}");
+    assert!(out.contains("set y = 1"), "{out}");
+}
