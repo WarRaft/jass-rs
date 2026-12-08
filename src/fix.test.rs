@@ -150,3 +150,39 @@ fn a_handles_nulling_goes_only_with_its_local() {
     let src = "function F takes unit a returns nothing\n    local unit u = a\n    set u = null\nendfunction\n";
     assert_eq!(text(src, Dialect::Strict), "function F takes unit a returns nothing\nendfunction\n");
 }
+
+#[test]
+fn an_empty_then_turns_its_condition_round() {
+    // The user's: the inner empty if goes, then the outer's != turns ==.
+    let src = "function F takes unit order returns integer\n    local integer orderId = GetUnitTypeId(order)\n    if orderId != 0 then\n    else\n        set orderId = GetUnitPointValue(order)\n        if orderId != 0 then\n        endif\n    endif\n    return orderId\nendfunction\n";
+    let out = all(src, Dialect::Strict);
+    assert_eq!(out.text, "function F takes unit order returns integer\n    local integer orderId = GetUnitTypeId(order)\n    if orderId == 0 then\n        set orderId = GetUnitPointValue(order)\n    endif\n    return orderId\nendfunction\n");
+    assert_eq!(out.counts, vec![("empty-if", 1), ("empty-then", 1)]);
+}
+
+#[test]
+fn an_empty_then_of_reals_or_and_or_gets_not() {
+    // `==` of reals isn't `!=`'s opposite (an epsilon); `and` binds looser
+    // than `or`, so the whole condition goes in parentheses.
+    let src = "function F takes real r, boolean a, boolean b, boolean c returns nothing\n    if r == 0.0 then\n    else\n        call F(r, a, b, c)\n    endif\n    if a and b or c then\n    else\n        call F(r, a, b, c)\n    endif\n    if not a then\n    else\n        call F(r, a, b, c)\n    endif\nendfunction\n";
+    assert_eq!(
+        text(src, Dialect::Strict),
+        "function F takes real r, boolean a, boolean b, boolean c returns nothing\n    if not (r == 0.0) then\n        call F(r, a, b, c)\n    endif\n    if not (a and b or c) then\n        call F(r, a, b, c)\n    endif\n    if a then\n        call F(r, a, b, c)\n    endif\nendfunction\n"
+    );
+}
+
+#[test]
+fn integers_compared_turn_their_operator() {
+    let src = "function F takes integer i returns nothing\n    if i < 3 then\n    else\n        call F(i)\n    endif\n    if i >= GetPlayers() then\n    else\n        call F(i)\n    endif\nendfunction\n";
+    assert_eq!(
+        text(src, Dialect::Strict),
+        "function F takes integer i returns nothing\n    if i >= 3 then\n        call F(i)\n    endif\n    if i < GetPlayers() then\n        call F(i)\n    endif\nendfunction\n"
+    );
+}
+
+#[test]
+fn an_empty_if_that_does_something_stays() {
+    // Its condition calls what changes the game, or a comment's in it.
+    let src = "function F takes unit u returns nothing\n    if UnitAddAbility(u, 'A000') then\n    endif\n    if u != null then\n        // later\n    endif\nendfunction\n";
+    assert_eq!(text(src, Dialect::Strict), src);
+}

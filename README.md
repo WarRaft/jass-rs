@@ -897,6 +897,20 @@ keys of `wc3.bni`'s `[fix]`, all on by default: see the
   while they change something (a set gone may leave its local unused).
 - **An empty `else`** on a line of its own goes with its lines; one
   sharing a line, up to its `endif`. A comment inside keeps it.
+- **An empty `if`** (`empty-if`): one with nothing in it, no `else`, its
+  conditions doing at most `@effect read`, alone on its lines and no
+  comment in it: its lines go.
+- **An empty `then`** (`empty-then`): `if C then` with nothing before
+  its `else` (no `elseif`, no comment between) becomes `if C' then`
+  with the else's body. C' is C turned round: `==` and `!=` swapped when
+  neither side is a real (a real's `==` compares with an epsilon, its
+  `!=` doesn't: not each other's opposite), `<` `>=` and `>` `<=` only
+  between integers (a real may be NaN), `not X` becomes `X`; anything
+  else gets `not (` `)` around it, never De Morgan (`and` binds looser
+  than `or`). Types: literals, locals, parameters, the file's globals
+  and functions, the game's (`DECLARATIONS`); not known, `not (...)`.
+  The proof reads the fixed program against the old one turned round
+  the same way (`render_inv`).
 
 ## Effects
 

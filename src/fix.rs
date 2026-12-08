@@ -34,6 +34,18 @@ pub struct FixKind {
 
 /// Every fix, in the order they're made.
 pub const FIXES: &[FixKind] = &[
+    FixKind {
+        name: "empty-if",
+        strict: true,
+        rule: None,
+        does: "an 'if' with nothing in it (no 'else') removed, when its condition does at most `@effect read`",
+    },
+    FixKind {
+        name: "empty-then",
+        strict: true,
+        rule: None,
+        does: "an 'if' with nothing before its 'else' made one of the condition turned round ('==' and '!=' of other than reals, '<' and '>=' of integers, 'not' taken off, else 'not (...)') and what was the else",
+    },
     FixKind { name: "empty-else", strict: true, rule: None, does: "an empty 'else' removed" },
     FixKind {
         name: "unused-set",
@@ -100,16 +112,28 @@ pub fn fix(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool) -> Fixed 
             }
             // What the fixed text must mean: the program, but for the lines
             // the places take out of it (an unused local's).
-            let old = places.iter().any(|p| p.gone.is_some()).then(|| tree(&out.text, dialect)).flatten();
+            let old = places.iter().any(|p| p.gone.is_some() || p.inv.is_some()).then(|| tree(&out.text, dialect)).flatten();
             let keeps = |fixed: &str, chosen: &[&Place]| {
                 let gone: Vec<usize> = chosen.iter().filter_map(|p| p.gone).collect();
+                let inv: Vec<(usize, Inv)> = chosen.iter().filter_map(|p| p.inv).collect();
                 let want = match &old {
-                    Some(t) if !gone.is_empty() => render(t, &gone),
+                    Some(t) if !gone.is_empty() || !inv.is_empty() => render_inv(t, &gone, &inv),
                     _ => want.clone(),
                 };
                 meaning(fixed, dialect, &[]).as_ref() == Some(&want)
             };
-            let made = |chosen: &[&Place]| apply_edits(&out.text, &text.deletions(chosen.iter().flat_map(|p| p.chars.iter().copied()).collect()));
+            let made = |chosen: &[&Place]| {
+                let mut edits = text.deletions(chosen.iter().flat_map(|p| p.chars.iter().copied()).collect());
+                for p in chosen {
+                    for (from, to, t) in &p.repl {
+                        let (sl, sc) = text.pos(*from);
+                        let (el, ec) = text.pos(*to);
+                        edits.push(Edit { span: Span::new(sl, sc, el, ec), text: t.clone() });
+                    }
+                }
+                edits.sort_by_key(|e| (e.span.start_line, e.span.start_col, e.span.end_line, e.span.end_col));
+                apply_edits(&out.text, &edits)
+            };
             let every: Vec<&Place> = places.iter().collect();
             let all = made(&every);
             let (fixed, n) = if keeps(&all, &every) {
@@ -148,12 +172,29 @@ pub fn fix(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool) -> Fixed 
 struct Place {
     chars: Vec<usize>,
     gone: Option<usize>,
+    /// Characters `from..to` replaced by a text (an operator turned
+    /// round, `not (` and `)` put around a condition).
+    repl: Vec<(usize, usize, String)>,
+    /// An `if`'s line and how its condition is turned round
+    /// (`empty-then`'s).
+    inv: Option<(usize, Inv)>,
 }
 
 impl From<Vec<usize>> for Place {
     fn from(chars: Vec<usize>) -> Self {
-        Place { chars, gone: None }
+        Place { chars, gone: None, repl: Vec::new(), inv: None }
     }
+}
+
+/// How `empty-then` turns a condition round.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Inv {
+    /// Its operator the other (`==` `!=`, `<` `>=`, `>` `<=`).
+    Flip,
+    /// Its `not` taken off.
+    Unnot,
+    /// `not (` and `)` put around it.
+    Wrap,
 }
 
 /// What a program means: its tree, without lines (a removed line moves
@@ -169,6 +210,13 @@ fn tree(src: &str, dialect: Dialect) -> Option<parser_rs::Node> {
 }
 
 fn render(tree: &parser_rs::Node, gone: &[usize]) -> String {
+    render_inv(tree, gone, &[])
+}
+
+/// [`render`], with the `if`s at `inv`'s lines turned round as
+/// `empty-then` makes them: the condition's operator the other, its `not`
+/// off or one put on, and the else its body.
+fn render_inv(tree: &parser_rs::Node, gone: &[usize], inv: &[(usize, Inv)]) -> String {
     fn label(l: &str) -> &str {
         match l.find(" (line") {
             Some(at) if l.ends_with(')') => &l[..at],
@@ -178,22 +226,60 @@ fn render(tree: &parser_rs::Node, gone: &[usize]) -> String {
     fn line_of(l: &str) -> Option<usize> {
         l.rsplit_once(" (line ")?.1.strip_suffix(')')?.parse().ok()
     }
-    fn write(node: &parser_rs::Node, depth: usize, gone: &[usize], out: &mut String) {
+    fn write(node: &parser_rs::Node, depth: usize, gone: &[usize], inv: &[(usize, Inv)], out: &mut String) {
         out.extend(std::iter::repeat_n(' ', depth));
         *out += label(&node.label);
         out.push('\n');
-        let taken = |c: &parser_rs::Node| !gone.is_empty() && (c.label.starts_with("Local ") || c.label.starts_with("Set ")) && line_of(&c.label).is_some_and(|l| gone.contains(&l));
+        let taken = |c: &parser_rs::Node| !gone.is_empty() && (c.label.starts_with("Local ") || c.label.starts_with("Set ") || c.label.starts_with("If ")) && line_of(&c.label).is_some_and(|l| gone.contains(&l));
+        let turned;
+        let node = match line_of(&node.label).and_then(|l| inv.iter().find(|(x, _)| *x == l)) {
+            Some((_, how)) if node.label.starts_with("If ") && node.children.len() == 3 => {
+                turned = turn(node, *how);
+                &turned
+            }
+            _ => node,
+        };
         for child in &node.children {
             // An `else` left with nothing (all it had taken) is none.
             if taken(child) || (child.label == "Else" && child.children.iter().all(taken)) {
                 continue;
             }
-            write(child, depth + 1, gone, out);
+            write(child, depth + 1, gone, inv, out);
         }
     }
     let mut out = String::new();
-    write(tree, 0, gone, &mut out);
+    write(tree, 0, gone, inv, &mut out);
     out
+}
+
+/// An `if`'s node (`If condition`, an empty `Then`, `Else`) as
+/// `empty-then` turns it: the condition turned round, the else's body
+/// its `Then`.
+fn turn(node: &parser_rs::Node, how: Inv) -> parser_rs::Node {
+    let mut n = node.clone();
+    let cond = &n.children[0].children[0];
+    let new = match how {
+        Inv::Unnot => cond.children[0].clone(),
+        Inv::Flip => {
+            let mut c = cond.clone();
+            c.label = match cond.label.as_str() {
+                "Binary Eq" => "Binary NotEq",
+                "Binary NotEq" => "Binary Eq",
+                "Binary Lt" => "Binary GtEq",
+                "Binary GtEq" => "Binary Lt",
+                "Binary Gt" => "Binary LtEq",
+                "Binary LtEq" => "Binary Gt",
+                other => other,
+            }
+            .to_string();
+            c
+        }
+        Inv::Wrap => parser_rs::Node::with_children("Unary Not", vec![cond.clone()]),
+    };
+    n.children[0].children[0] = new;
+    let body = n.children.pop().expect("an else").children;
+    n.children[1].children = body;
+    n
 }
 
 /// The places fix `name` changes in `src`, each the characters it
@@ -203,6 +289,9 @@ fn places(name: &str, src: &str, text: &Text, dialect: Dialect) -> Vec<Place> {
     let toks: Vec<&Token> = lexed.tokens.iter().filter(|t| !matches!(t.kind, TokenKind::Eof)).collect();
     if name == "unused-local" || name == "unused-set" {
         return dead(name, src, &toks, &lexed.comments, text, dialect);
+    }
+    if name == "empty-if" || name == "empty-then" {
+        return ifs(name, src, &toks, &lexed.comments, text, dialect);
     }
     let found = match name {
         "empty-else" => empty_else(&toks, &lexed.comments, text),
@@ -223,32 +312,12 @@ fn places(name: &str, src: &str, text: &Text, dialect: Dialect) -> Vec<Place> {
 /// there kept, the line with it), in a function of the file (a method's
 /// isn't worked out).
 fn dead(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, dialect: Dialect) -> Vec<Place> {
-    use crate::ast::{Stmt, TopLevel};
+    use crate::ast::Stmt;
     use crate::effect::{Code, Scope, expr_effect, game};
     let Ok(program) = crate::parse_with(src, dialect) else { return Vec::new() };
     let world = Code::new(&program, Some(src), game());
-    // Functions and methods (a method as a function: `this` and members
-    // aren't worked out, so what reads them stays).
-    fn functions(items: &[TopLevel], out: &mut Vec<crate::ast::FunctionDecl>) {
-        for item in items {
-            match item {
-                TopLevel::Function(f) => out.push(f.clone()),
-                TopLevel::Library(l) => functions(&l.items, out),
-                TopLevel::Struct(st) => {
-                    for m in &st.members {
-                        if let crate::ast::StructMember::Method(md) = m
-                            && let Some(body) = &md.body
-                        {
-                            out.push(crate::ast::FunctionDecl { sig: md.sig.clone(), body: body.clone() });
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
     let mut found = Vec::new();
-    functions(&program.items, &mut found);
+    collect_functions(&program.items, &mut found);
     let mut out = Vec::new();
     for f in &found {
         // The function's tokens: from its line to its end.
@@ -323,11 +392,208 @@ fn dead(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, 
                 continue;
             }
             if let Some(chars) = statement_chars(own, comments, text, line) {
-                out.push(Place { chars, gone: Some(line) });
+                out.push(Place { chars, gone: Some(line), repl: Vec::new(), inv: None });
             }
         }
     }
     out
+}
+
+/// Functions and methods (a method as a function: `this` and members
+/// aren't worked out, so what reads them stays).
+fn collect_functions(items: &[crate::ast::TopLevel], out: &mut Vec<crate::ast::FunctionDecl>) {
+    use crate::ast::TopLevel;
+    for item in items {
+        match item {
+            TopLevel::Function(f) => out.push(f.clone()),
+            TopLevel::Library(l) => collect_functions(&l.items, out),
+            TopLevel::Struct(st) => {
+                for m in &st.members {
+                    if let crate::ast::StructMember::Method(md) = m
+                        && let Some(body) = &md.body
+                    {
+                        out.push(crate::ast::FunctionDecl { sig: md.sig.clone(), body: body.clone() });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `empty-if`'s and `empty-then`'s places: each `if` of a function's (a
+/// method's) with nothing in it, its conditions doing at most `@effect
+/// read`, its lines going (it alone on them, no comment in it); each
+/// with nothing before its `else` (no `elseif`, no comment between
+/// `then` and `else`), what's from `then`'s end to `else`'s going and
+/// its condition turned round.
+fn ifs(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, dialect: Dialect) -> Vec<Place> {
+    use crate::ast::{ExprKind, Stmt, TopLevel};
+    use crate::effect::{Code, Scope, expr_effect, game};
+    let Ok(program) = crate::parse_with(src, dialect) else { return Vec::new() };
+    let world = Code::new(&program, Some(src), game());
+    let mut found = Vec::new();
+    collect_functions(&program.items, &mut found);
+    // The file's globals' and functions' types (the game's after).
+    let mut types: HashMap<String, String> = HashMap::new();
+    let mut returns: HashMap<String, Option<String>> = HashMap::new();
+    for item in &program.items {
+        match item {
+            TopLevel::Globals(g) => {
+                for d in g {
+                    types.insert(d.name.clone(), d.type_name.clone());
+                }
+            }
+            TopLevel::Function(f) => {
+                returns.insert(f.sig.name.clone(), f.sig.returns.clone());
+            }
+            TopLevel::Native(sig) => {
+                returns.insert(sig.name.clone(), sig.returns.clone());
+            }
+            _ => {}
+        }
+    }
+    let comment_in = |from: (usize, usize), to: (usize, usize)| comments.iter().any(|c| (c.start_line, c.start_col) >= from && (c.start_line, c.start_col) < to);
+    let mut out = Vec::new();
+    for f in &found {
+        let mut stmts: Vec<(&Stmt, Scope)> = Vec::new();
+        walk(&f.body, &mut Scope::of(f), &mut stmts);
+        let ty = |e: &crate::ast::Expr| expr_type(e, f, &stmts, &types, &returns);
+        for (st, scope) in &stmts {
+            let Stmt::If { branches, else_branch, line, else_span, end_line } = st else { continue };
+            let ok = |e: &crate::ast::Expr| expr_effect(e, scope, &world).droppable();
+            match name {
+                "empty-if" => {
+                    if else_branch.is_some() || !branches.iter().all(|(c, b)| b.is_empty() && ok(c)) {
+                        continue;
+                    }
+                    let first = toks.iter().position(|t| t.line == *line && t.kind == TokenKind::Keyword(Kw::If));
+                    let last = toks.iter().position(|t| t.line == *end_line && t.kind == TokenKind::Keyword(Kw::EndIf));
+                    let (Some(a), Some(z)) = (first, last) else { continue };
+                    let alone = (a == 0 || toks[a - 1].end_line < *line) && toks.get(z + 1).is_none_or(|t| t.line > *end_line);
+                    if !alone || comment_in((*line, 1), (*end_line + 1, 1)) {
+                        continue;
+                    }
+                    out.push(Place { chars: (text.at(*line, 1)..text.at(*end_line + 1, 1)).collect(), gone: Some(*line), repl: Vec::new(), inv: None });
+                }
+                "empty-then" => {
+                    let (Some(body), Some(es), [(cond, then)]) = (else_branch, else_span, branches.as_slice()) else { continue };
+                    if !then.is_empty() || body.is_empty() {
+                        continue;
+                    }
+                    let end = (cond.span.end_line, cond.span.end_col);
+                    let Some(th) = toks.iter().find(|t| (t.line, t.col) >= end && t.kind == TokenKind::Keyword(Kw::Then)) else { continue };
+                    if (th.line, th.col) > (es.start_line, es.start_col) || comment_in((th.line, th.end_col), (es.end_line, es.end_col)) {
+                        continue;
+                    }
+                    let (s, e) = (text.at(cond.span.start_line, cond.span.start_col), text.at(cond.span.end_line, cond.span.end_col));
+                    let mut chars: Vec<usize> = (text.at(th.line, th.end_col)..text.at(es.end_line, es.end_col)).collect();
+                    let mut repl = Vec::new();
+                    let flip = |op: crate::ast::BinOp, a: &crate::ast::Expr, b: &crate::ast::Expr| -> Option<&'static str> {
+                        use crate::ast::BinOp::*;
+                        let (ta, tb) = (ty(a)?, ty(b)?);
+                        let ints = ta == "integer" && tb == "integer";
+                        match op {
+                            Eq | NotEq if ta != "real" && tb != "real" => Some(if op == Eq { "!=" } else { "==" }),
+                            Lt if ints => Some(">="),
+                            GtEq if ints => Some("<"),
+                            Gt if ints => Some("<="),
+                            LtEq if ints => Some(">"),
+                            _ => None,
+                        }
+                    };
+                    let how = match &cond.kind {
+                        ExprKind::Unary(crate::ast::UnaryOp::Not, _) if toks.iter().any(|t| (t.line, t.col) == (cond.span.start_line, cond.span.start_col) && t.kind == TokenKind::Keyword(Kw::Not)) => {
+                            chars.extend(s..text.blank_after(s + 3));
+                            Inv::Unnot
+                        }
+                        ExprKind::Binary(a, op, b) if flip(*op, a, b).is_some() => {
+                            let new = flip(*op, a, b).expect("just checked");
+                            let from = (a.span.end_line, a.span.end_col);
+                            let to = (b.span.start_line, b.span.start_col);
+                            let Some(t) = toks.iter().find(|t| (t.line, t.col) >= from && (t.line, t.col) < to && matches!(t.kind, TokenKind::Punct(_))) else { continue };
+                            repl.push((text.at(t.line, t.col), text.at(t.end_line, t.end_col), new.to_string()));
+                            Inv::Flip
+                        }
+                        _ => {
+                            repl.push((s, s, "not (".to_string()));
+                            repl.push((e, e, ")".to_string()));
+                            Inv::Wrap
+                        }
+                    };
+                    out.push(Place { chars, gone: None, repl, inv: Some((*line, how)) });
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// `e`'s type where it's known: a literal's, a local's, a parameter's, a
+/// global's or a function's of the file or the game's; arithmetic's
+/// (real if either side is). `None` when not known.
+fn expr_type(e: &crate::ast::Expr, f: &crate::ast::FunctionDecl, stmts: &[(&crate::ast::Stmt, crate::effect::Scope)], types: &HashMap<String, String>, returns: &HashMap<String, Option<String>>) -> Option<String> {
+    use crate::ast::{BinOp, ExprKind, UnaryOp};
+    let named = |v: &str| local_type(f, stmts, v).map(str::to_string).or_else(|| types.get(v).cloned()).or_else(|| game_types().get(v).cloned());
+    match &e.kind {
+        ExprKind::IntLiteral(_) => Some("integer".into()),
+        ExprKind::RealLiteral(_) => Some("real".into()),
+        ExprKind::StringLiteral(_) => Some("string".into()),
+        ExprKind::BoolLiteral(_) => Some("boolean".into()),
+        ExprKind::Var(v) | ExprKind::ArrayAccess(v, _) => named(v),
+        ExprKind::Call(n, _) => match returns.get(n) {
+            Some(r) => r.clone(),
+            None => game_returns().get(n.as_str()).cloned(),
+        },
+        ExprKind::Unary(UnaryOp::Neg | UnaryOp::Plus, x) => expr_type(x, f, stmts, types, returns),
+        ExprKind::Binary(a, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, b) => {
+            let (ta, tb) = (expr_type(a, f, stmts, types, returns)?, expr_type(b, f, stmts, types, returns)?);
+            match (ta.as_str(), tb.as_str()) {
+                ("integer", "integer") => Some("integer".into()),
+                ("real", "integer" | "real") | ("integer", "real") => Some("real".into()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The game's globals' types, from [`crate::declarations::DECLARATIONS`].
+fn game_types() -> &'static HashMap<String, String> {
+    static T: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let mut m = HashMap::new();
+        for (name, decl, _) in crate::declarations::DECLARATIONS {
+            let w: Vec<&str> = decl.split_whitespace().collect();
+            if w.iter().any(|x| matches!(*x, "native" | "function" | "type")) {
+                continue;
+            }
+            let w: Vec<&&str> = w.iter().filter(|x| **x != "constant").collect();
+            if let Some(t) = w.first() {
+                m.insert(name.to_string(), t.to_string());
+            }
+        }
+        m
+    })
+}
+
+/// The game's natives' and functions' return types (none: `nothing`).
+fn game_returns() -> &'static HashMap<&'static str, String> {
+    static R: std::sync::OnceLock<HashMap<&'static str, String>> = std::sync::OnceLock::new();
+    R.get_or_init(|| {
+        let mut m = HashMap::new();
+        for (name, decl, _) in crate::declarations::DECLARATIONS {
+            let w: Vec<&str> = decl.split_whitespace().collect();
+            if let Some(i) = w.iter().position(|x| *x == "returns")
+                && let Some(t) = w.get(i + 1)
+                && *t != "nothing"
+            {
+                m.insert(*name, t.to_string());
+            }
+        }
+        m
+    })
 }
 
 /// A body's statements in order (an `if`'s, a loop's inside it), each
