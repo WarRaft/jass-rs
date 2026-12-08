@@ -935,5 +935,6 @@ value (`unused-set`, `unused-local`).
   value; all from `declarations.rs`, **the site's base built in**:
   `declarations.sh` downloads every declaration with its post
   (`GET /api/declarations/all` of warraft.org) and writes it as Rust
-  (callouts made jassdoc's tags), so nothing needs the network. Run it,
-  then commit.
+  (callouts made jassdoc's tags), so nothing needs the network, and
+  each one's post (`POSTS`, `post_url(name)`: `<site>/post/<id>`, for a
+  link to its comments). Run it, then commit.

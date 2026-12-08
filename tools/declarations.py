@@ -50,6 +50,7 @@ def doc(text):
     return '\n'.join(parts)
 
 got = sorted((r['name'], r['declaration'], doc(r.get('text') or '')) for r in rows)
+posts = sorted((r['name'], r['post']) for r in rows if r.get('post'))
 
 def lit(s):
     n = 1
@@ -67,5 +68,18 @@ with open(out, 'w', encoding='utf-8', newline='\n') as f:
     f.write('pub static DECLARATIONS: &[(&str, &str, &str)] = &[\n')
     for name, decl, text in got:
         f.write(f'    ({lit(name)}, {lit(decl)}, {lit(text)}),\n')
-    f.write('];\n')
+    f.write('];\n\n')
+    f.write('/// (name, its post\'s id on the site), sorted by name: the post is\n')
+    f.write('/// `<site>/post/<id>` (its comments, its versions).\n')
+    f.write('pub static POSTS: &[(&str, &str)] = &[\n')
+    for name, post in posts:
+        f.write(f'    ({lit(name)}, {lit(post)}),\n')
+    f.write('];\n\n')
+    f.write('/// The site the base was read from.\n')
+    f.write(f'pub const SITE: &str = {lit(site)};\n\n')
+    f.write('/// `name`\'s post on the site: its address.\n')
+    f.write('pub fn post_url(name: &str) -> Option<String> {\n')
+    f.write('    let i = POSTS.binary_search_by(|(n, _)| (*n).cmp(name)).ok()?;\n')
+    f.write('    Some(format!("{SITE}/post/{}", POSTS[i].1))\n')
+    f.write('}\n')
 print(f'{out}: {len(got)}', file=sys.stderr)
