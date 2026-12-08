@@ -221,7 +221,10 @@ pub fn spacing(src: &str, dialect: Dialect, lines: std::ops::RangeInclusive<usiz
             continue;
         }
         let comma = matches!(a.kind, TokenKind::Punct(Punct::Comma));
-        if comma || binary(i - 1) || binary(i) {
+        // A word against a bracket: `if(`, `and(`, `not(`, `)and`, `)then`.
+        let opens = matches!(a.kind, TokenKind::Keyword(Kw::If | Kw::ElseIf | Kw::ExitWhen | Kw::Return | Kw::And | Kw::Or | Kw::Not)) && matches!(b.kind, TokenKind::Punct(Punct::LParen));
+        let closes = matches!(a.kind, TokenKind::Punct(Punct::RParen | Punct::RBracket)) && matches!(b.kind, TokenKind::Keyword(Kw::And | Kw::Or | Kw::Then));
+        if comma || opens || closes || binary(i - 1) || binary(i) {
             out.push(Edit { span: Span::new(b.line, b.col, b.line, b.col), text: " ".into() });
         }
     }

@@ -63,7 +63,7 @@ pub const FIXES: &[FixKind] = &[
         name: "redundant-parentheses",
         strict: true,
         rule: None,
-        does: "parentheses around a whole condition, value, index or argument, around one operand, or doubled, removed",
+        does: "parentheses around a whole condition, value, index or argument, around one operand, around an operand of and/or with neither inside, or doubled, removed",
     },
     FixKind { name: "redundant-call", strict: false, rule: Some(parser_rs::rule::IMPLICIT_KEYWORD), does: "'call' before a call removed" },
     FixKind { name: "redundant-set", strict: false, rule: Some(parser_rs::rule::IMPLICIT_KEYWORD), does: "'set' before an assignment removed" },
@@ -295,7 +295,7 @@ fn places(name: &str, src: &str, text: &Text, dialect: Dialect) -> Vec<Place> {
     }
     let found = match name {
         "empty-else" => empty_else(&toks, &lexed.comments, text),
-        "redundant-parentheses" => parentheses(&toks, text),
+        "redundant-parentheses" => return parentheses(&toks, text),
         "redundant-call" => keywords(&toks, text, Kw::Call),
         "redundant-set" => keywords(&toks, text, Kw::Set),
         "redundant-local" => keywords(&toks, text, Kw::Local),
@@ -516,8 +516,11 @@ fn ifs(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, d
                             Inv::Flip
                         }
                         _ => {
-                            repl.push((s, s, "not (".to_string()));
-                            repl.push((e, e, ")".to_string()));
+                            // `if(` : a space, or `if` and `not` would join.
+                            let joined = s > 0 && !text.chars[s - 1].is_whitespace();
+                            repl.push((s, s, if joined { " not (" } else { "not (" }.to_string()));
+                            let joined = text.chars.get(e).is_some_and(|c| !c.is_whitespace());
+                            repl.push((e, e, if joined { ") " } else { ")" }.to_string()));
                             Inv::Wrap
                         }
                     };
@@ -757,7 +760,7 @@ fn nothing(toks: &[&Token], text: &Text) -> Vec<Vec<usize>> {
 /// `elseif`, `exitwhen`), value (`return`, `=`), index or argument;
 /// around one operand (a name, a literal, a call, an element); doubled.
 /// The spaces inside them go with them.
-fn parentheses(toks: &[&Token], text: &Text) -> Vec<Vec<usize>> {
+fn parentheses(toks: &[&Token], text: &Text) -> Vec<Place> {
     // Each `(`'s matching `)`.
     let mut close = vec![None; toks.len()];
     let mut open = Vec::new();
@@ -805,13 +808,42 @@ fn parentheses(toks: &[&Token], text: &Text) -> Vec<Vec<usize>> {
             ) || (p.kind == TokenKind::Punct(Punct::LParen) && !group(o - 1))
         });
         let whole = starts && ends && !c.eq(&(o + 1));
-        if !(whole || one_operand(toks, o + 1, c, &close, &bracket)) {
+        // An operand of `and` / `or` with neither at its top: everything
+        // else binds tighter (`and` looser than `or`, both looser than a
+        // comparison), so `(a <= x) and (x <= b)` needs none.
+        let logic = |t: Option<&&Token>| t.is_some_and(|t| matches!(t.kind, TokenKind::Keyword(Kw::And | Kw::Or) | TokenKind::Punct(Punct::AndAnd | Punct::OrOr)));
+        let operand = (starts || logic(prev.as_ref()) || is_punct(prev.as_ref(), Punct::LParen)) && (ends || logic(next)) && c > o + 1 && {
+            let mut depth = 0i32;
+            toks[o + 1..c].iter().all(|t| {
+                match t.kind {
+                    TokenKind::Punct(Punct::LParen | Punct::LBracket) => depth += 1,
+                    TokenKind::Punct(Punct::RParen | Punct::RBracket) => depth -= 1,
+                    _ => {}
+                }
+                depth > 0 || !logic(Some(&t))
+            })
+        };
+        if !(whole || operand || one_operand(toks, o + 1, c, &close, &bracket)) {
             continue;
         }
         let (a, b) = (toks[o], toks[c]);
-        let mut chars: Vec<usize> = (text.at(a.line, a.col)..text.blank_after(text.at(a.line, a.end_col))).collect();
-        chars.extend(text.blank_before(text.at(b.line, b.col))..text.at(b.line, b.end_col));
-        out.push(chars);
+        // A word right before `(` or right after `)` would join the one
+        // inside (`if(x)then`, `x)and(y`): a space in the bracket's place.
+        let word = |t: &Token| !matches!(t.kind, TokenKind::Punct(_));
+        let mut place = Place::from(Vec::new());
+        let (from, to) = (text.at(a.line, a.col), text.blank_after(text.at(a.line, a.end_col)));
+        if prev.is_some_and(|p| word(p) && p.end_line == a.line && p.end_col == a.col) {
+            place.repl.push((from, to, " ".to_string()));
+        } else {
+            place.chars.extend(from..to);
+        }
+        let (from, to) = (text.blank_before(text.at(b.line, b.col)), text.at(b.line, b.end_col));
+        if next.is_some_and(|n| word(n) && n.line == b.end_line && n.col == b.end_col) {
+            place.repl.push((from, to, " ".to_string()));
+        } else {
+            place.chars.extend(from..to);
+        }
+        out.push(place);
     }
     out
 }

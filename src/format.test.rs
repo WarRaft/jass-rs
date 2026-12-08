@@ -199,3 +199,10 @@ fn spacing_leaves_embedded_blocks() {
     assert!(out.contains("set x=$A$+1"), "{out}");
     assert!(out.contains("set y = 1"), "{out}");
 }
+
+#[test]
+fn spacing_parts_words_and_brackets() {
+    let src = "if(a and b)or(c)then\nendif\nif x and(y or z)and not(w)then\nendif\nexitwhen(i>n)\nreturn(a[1])and b\n";
+    let want = "if (a and b) or (c) then\nendif\nif x and (y or z) and not (w) then\nendif\nexitwhen (i > n)\nreturn (a[1]) and b\n";
+    assert_eq!(fmt(src, Dialect::JassVm), want);
+}

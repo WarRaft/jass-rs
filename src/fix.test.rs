@@ -202,3 +202,25 @@ fn an_empty_if_reading_an_array_by_what_may_be_negative_stays() {
     let src = "function F takes integer i returns nothing\n    local unit array u\n    local integer a = 0\n    local integer b = 5\n    set a = -1\n    set b = b - 1\n    if GetUnitState(u[i], UNIT_STATE_LIFE) < .405 then\n    endif\n    if GetUnitState(u[a], UNIT_STATE_LIFE) < .405 then\n    endif\n    if GetUnitState(u[b], UNIT_STATE_LIFE) < .405 then\n    endif\nendfunction\n";
     assert_eq!(text(src, Dialect::Strict), src);
 }
+
+#[test]
+fn parentheses_round_operands_of_and_go_without_joining_words() {
+    let src = "globals\n    rect r = null\nendglobals\nfunction F takes real x, real y returns boolean\n    if(GetRectMinX(r) <= x)and(x <= GetRectMaxX(r))and(GetRectMinY(r) <= y)and(y <= GetRectMaxY(r))then\n        return true\n    endif\n    return (x < y) or (y < x and x > 0)\nendfunction\n";
+    assert_eq!(
+        text(src, Dialect::Strict),
+        "globals\n    rect r = null\nendglobals\nfunction F takes real x, real y returns boolean\n    if GetRectMinX(r) <= x and x <= GetRectMaxX(r) and GetRectMinY(r) <= y and y <= GetRectMaxY(r) then\n        return true\n    endif\n    return x < y or (y < x and x > 0)\nendfunction\n"
+    );
+}
+
+#[test]
+fn parentheses_that_change_the_meaning_stay() {
+    // `and` binds looser than `or`; `not` tighter than a comparison.
+    let src = "function F takes boolean a, boolean b, boolean c returns boolean\n    if (a and b) or c then\n        return not (a == b)\n    endif\n    return a\nendfunction\n";
+    assert_eq!(text(src, Dialect::Strict), src);
+}
+
+#[test]
+fn an_empty_then_after_if_with_no_space() {
+    let src = "function F takes real x, real y returns nothing\n    if(0 <= x)and(x <= 1)then\n    else\n        call KillUnit(null)\n    endif\nendfunction\n";
+    assert_eq!(text(src, Dialect::Strict), "function F takes real x, real y returns nothing\n    if not (0 <= x and x <= 1) then\n        call KillUnit(null)\n    endif\nendfunction\n");
+}

@@ -848,7 +848,8 @@ spaces, changes only its tabs and its blank lines' spaces.
 
 Within a line (`spacing`) only spaces are added: one where a binary
 operator (`+ - * / = == != < > <= >=`, jass-vm's `&& || += -=`) or the
-word after a comma touches its neighbour: `set d=(x-a)*(x-a)` becomes
+word after a comma touches its neighbour, and between a bracket and a
+word (`if(`, `and(`, `not(`, `)or`, `)then`): `set d=(x-a)*(x-a)` becomes
 `set d = (x - a) * (x - a)`, `f(a,b)` `f(a, b)`. A `+` or `-` with no
 value before it on its line is unary and keeps its operand (`-1`,
 `(-x)`, `return -x`, `a - -1`); spaces already there (an alignment)
@@ -878,10 +879,14 @@ keys of `wc3.bni`'s `[fix]`, all on by default: see the
   checks).
 - **Parentheses** go around a whole condition (`if`, `elseif`,
   `exitwhen`), value (`return`, `=`, `+=`), index or argument; around one
-  operand (a name, a literal, `function F`, a call, an element); and the
-  outer of doubled ones. Never a call's or a cast's, never before `.` or
+  operand (a name, a literal, `function F`, a call, an element); around
+  an operand of `and` / `or` (or one first in a group) with neither at
+  its top, everything else binding tighter (`(a <= x) and (x <= b)` →
+  `a <= x and x <= b`; `(a and b) or c` keeps them: `and` binds looser
+  than `or`); and the outer of doubled ones. Never a call's or a cast's, never before `.` or
   `[`. The spaces inside them go too, and a space is left where two words
-  would run together (`if(a)then` → `if a then`).
+  would run together (`if(a)then` → `if a then`, `x)and(y` →
+  `x and y`). `empty-then`'s `not (` gets one too (`if(` → `if not (`).
 - **An unused set** (`unused-set`): a value set to a local or a
   parameter that nothing reads after (it's named only by sets to it and
   what they set it to; when one of those reads it, all its sets go or
