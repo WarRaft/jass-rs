@@ -269,6 +269,9 @@ pub struct Scope {
     pub set: HashSet<String>,
     /// Every local and parameter (a name not here is a global).
     pub own: HashSet<String>,
+    /// Locals never negative: every value they're given is
+    /// ([`never_negative`]); an array's index of one only reads.
+    pub nonneg: HashSet<String>,
 }
 
 impl Scope {
@@ -279,7 +282,76 @@ impl Scope {
             s.set.insert(p.name.clone());
             s.own.insert(p.name.clone());
         }
+        s.nonneg = nonneg_locals(f);
         s
+    }
+}
+
+/// `f`'s integer locals given only values never negative: each the
+/// largest such set (all of them, then those given a value not provably
+/// so taken out till none is). An overflow past 2^31 would take more
+/// operations than the game lets a thread do.
+fn nonneg_locals(f: &FunctionDecl) -> HashSet<String> {
+    fn gather<'a>(body: &'a [Stmt], ints: &mut HashSet<&'a str>, given: &mut Vec<(&'a str, Option<BinOp>, Option<&'a Expr>)>) {
+        for st in body {
+            match st {
+                Stmt::Local { type_name, is_array: false, name, initializer, .. } => {
+                    if type_name == "integer" {
+                        ints.insert(name);
+                    }
+                    if let Some(e) = initializer {
+                        given.push((name, None, Some(e)));
+                    }
+                }
+                Stmt::Set { name, index: None, op, value, .. } => given.push((name, *op, Some(value))),
+                // An element of an array set: not a local integer's value.
+                Stmt::Set { .. } => {}
+                Stmt::If { branches, else_branch, .. } | Stmt::StaticIf { branches, else_branch, .. } => {
+                    for (_, b) in branches {
+                        gather(b, ints, given);
+                    }
+                    if let Some(b) = else_branch {
+                        gather(b, ints, given);
+                    }
+                }
+                Stmt::Loop { body, .. } => gather(body, ints, given),
+                Stmt::Debug { stmt, .. } => gather(std::slice::from_ref(stmt), ints, given),
+                _ => {}
+            }
+        }
+    }
+    let mut ints = HashSet::new();
+    let mut given = Vec::new();
+    gather(&f.body, &mut ints, &mut given);
+    // A parameter of the same name isn't a local.
+    for p in &f.sig.params {
+        ints.remove(p.name.as_str());
+    }
+    let mut nn: HashSet<String> = ints.iter().map(|s| s.to_string()).collect();
+    loop {
+        let bad: Vec<String> = given
+            .iter()
+            .filter(|(n, op, e)| nn.contains(*n) && !matches!((op, e), (None | Some(BinOp::Add), Some(e)) if never_negative(e, &nn)))
+            .map(|(n, _, _)| n.to_string())
+            .collect();
+        if bad.is_empty() {
+            return nn;
+        }
+        for b in bad {
+            nn.remove(&b);
+        }
+    }
+}
+
+/// Is `e` never negative: a literal at least 0, a local of `nn`, a sum or
+/// product of such, one divided by a literal above 0.
+pub fn never_negative(e: &Expr, nn: &HashSet<String>) -> bool {
+    match &e.kind {
+        ExprKind::IntLiteral(n) => *n >= 0,
+        ExprKind::Var(v) => nn.contains(v),
+        ExprKind::Binary(a, BinOp::Add | BinOp::Mul, b) => never_negative(a, nn) && never_negative(b, nn),
+        ExprKind::Binary(a, BinOp::Div, b) => never_negative(a, nn) && matches!(b.kind, ExprKind::IntLiteral(n) if n > 0),
+        _ => false,
     }
 }
 
@@ -358,8 +430,12 @@ fn call_effect(name: &str, args: &[Expr], scope: &Scope, world: &dyn World) -> E
 /// An array's index read: a literal in its bounds (another may be out of
 /// them).
 fn index_effect(i: &Expr, scope: &Scope, world: &dyn World) -> Effect {
+    // A negative index reads outside the array (the game crashes, 1.26a);
+    // one past its size reads 0 and a write there is dropped (the game's
+    // VM, checked with wc3-run): an index never negative only reads.
     match i.kind {
-        ExprKind::IntLiteral(n) if (0..8191).contains(&n) => Effect::Pure,
+        ExprKind::IntLiteral(n) if n >= 0 => Effect::Pure,
+        _ if never_negative(i, &scope.nonneg) => expr_effect(i, scope, world),
         _ => expr_effect(i, scope, world).max(Effect::Write),
     }
 }

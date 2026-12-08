@@ -186,3 +186,19 @@ fn an_empty_if_that_does_something_stays() {
     let src = "function F takes unit u returns nothing\n    if UnitAddAbility(u, 'A000') then\n    endif\n    if u != null then\n        // later\n    endif\nendfunction\n";
     assert_eq!(text(src, Dialect::Strict), src);
 }
+
+#[test]
+fn an_empty_if_reading_an_array_by_a_counter_goes() {
+    // `lop` only counts up from 0: never negative, so `u[lop]` only reads
+    // (a negative index reads outside the array: the game crashes).
+    let src = "function F takes nothing returns nothing\n    local unit array u\n    local integer lop = 0\n    loop\n        exitwhen lop > 4\n        set lop = lop + 1\n        if GetUnitState(u[lop], UNIT_STATE_LIFE) < .405 then\n        endif\n    endloop\nendfunction\n";
+    // Then `u`, named nowhere else, goes too.
+    assert_eq!(text(src, Dialect::Strict), "function F takes nothing returns nothing\n    local integer lop = 0\n    loop\n        exitwhen lop > 4\n        set lop = lop + 1\n    endloop\nendfunction\n");
+}
+
+#[test]
+fn an_empty_if_reading_an_array_by_what_may_be_negative_stays() {
+    // A parameter, a local once set to -1, one counting down.
+    let src = "function F takes integer i returns nothing\n    local unit array u\n    local integer a = 0\n    local integer b = 5\n    set a = -1\n    set b = b - 1\n    if GetUnitState(u[i], UNIT_STATE_LIFE) < .405 then\n    endif\n    if GetUnitState(u[a], UNIT_STATE_LIFE) < .405 then\n    endif\n    if GetUnitState(u[b], UNIT_STATE_LIFE) < .405 then\n    endif\nendfunction\n";
+    assert_eq!(text(src, Dialect::Strict), src);
+}

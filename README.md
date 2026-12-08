@@ -930,6 +930,13 @@ value (`unused-set`, `unused-local`).
   by what may be zero (`write`: the thread stops). One calling itself
   stays `write`. Locals set where declared, arrays and parameters are
   set; a local set before, on the way to the read, too.
+- **An array's element** read only reads when its index is never
+  negative: a literal at least 0, or an integer local given only values
+  never negative (`never_negative`: literals, such locals, `+`, `*`, `/`
+  by a literal above 0; `set i = i + 1` from 0 counts). Checked in the
+  game's VM (1.26a, wc3-run `WC3RUN_JASS=0`): an index of 8192 or more
+  reads 0 and a write there is dropped, the thread goes on; -1 reads
+  outside the array and the game crashes. Any other index is `write`.
 - **The game's** (`effect::game`): natives by their tags, Blizzard.j's
   functions by their code, globals set when constant, arrays or given a
   value; all from `declarations.rs`, **the site's base built in**:
