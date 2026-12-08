@@ -431,6 +431,8 @@ fn check_function(f: &FunctionDecl, diags: &mut Vec<Diagnostic>) {
         collect_used_vars_stmt(s, &mut used);
     }
 
+    // Locals said unused: their sets aren't said again (one thing, one problem).
+    let mut unused: HashSet<&str> = HashSet::new();
     for local in &locals {
         if let Stmt::Local { name, line, .. } = local {
             if let Some(&first_line) = seen.get(name) {
@@ -445,6 +447,7 @@ fn check_function(f: &FunctionDecl, diags: &mut Vec<Diagnostic>) {
             } else {
                 seen.insert(name.clone(), *line);
                 if !used.contains(name) {
+                    unused.insert(name);
                     diags.push(Diagnostic::warning(rule::UNUSED_LOCAL, 
                         format!("unused local variable '{name}'"),
                         *line,
@@ -454,7 +457,7 @@ fn check_function(f: &FunctionDecl, diags: &mut Vec<Diagnostic>) {
         }
     }
 
-    check_assignments(f, &locals, diags);
+    check_assignments(f, &locals, &unused, diags);
     check_stmts(&f.body, diags);
 
     if f.sig.returns.is_some() && !contains_return(&f.body) {
@@ -472,7 +475,7 @@ fn check_function(f: &FunctionDecl, diags: &mut Vec<Diagnostic>) {
 /// nothing reads after (only sets to it, reading it, read it). A
 /// handle's set to null isn't one: it lets the object's id go (the
 /// game's leak of a local left holding a handle).
-fn check_assignments(f: &FunctionDecl, locals: &[&Stmt], diags: &mut Vec<Diagnostic>) {
+fn check_assignments(f: &FunctionDecl, locals: &[&Stmt], unused: &HashSet<&str>, diags: &mut Vec<Diagnostic>) {
     let mut types: HashMap<&str, &str> = f.sig.params.iter().map(|p| (p.name.as_str(), p.type_name.as_str())).collect();
     for l in locals {
         if let Stmt::Local { name, type_name, .. } = l {
@@ -487,6 +490,9 @@ fn check_assignments(f: &FunctionDecl, locals: &[&Stmt], diags: &mut Vec<Diagnos
     }
     for (name, line, null) in sets {
         let Some(t) = types.get(name.as_str()) else { continue };
+        if unused.contains(name.as_str()) {
+            continue;
+        }
         let handle = !matches!(*t, "integer" | "real" | "boolean" | "string" | "code");
         if all.get(&name).copied().unwrap_or(0) > own.get(&name).copied().unwrap_or(0) || (null && handle) {
             continue;

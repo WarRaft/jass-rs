@@ -264,3 +264,21 @@ fn actions_at_lines() {
 fn every_fix_has_a_title() {
     assert!(FIXES.iter().all(|k| k.title() != k.does), "{:?}", FIXES.iter().filter(|k| k.title() == k.does).map(|k| k.name).collect::<Vec<_>>());
 }
+
+/// A local set where both ways of an if set it is set after: what reads
+/// it can go; a local only set goes with its sets, one place.
+#[test]
+fn set_on_every_way_and_only_set() {
+    let src = "function F takes boolean b returns nothing\n    local real x\n    local real d\n    if b then\n        set x = 1.\n    else\n        set x = 2.\n    endif\n    set d = SquareRoot(x * x)\n    call BJDebugMsg(R2S(x))\nendfunction\n";
+    let text = Text::new(src);
+    assert_eq!(places("unused-set", src, &text, Dialect::JassVm).len(), 1);
+    let local = places("unused-local", src, &text, Dialect::JassVm);
+    assert_eq!(local.len(), 1);
+    assert_eq!(local[0].gone, vec![3, 9]);
+    let out = fix(src, Dialect::JassVm, |_| true);
+    assert!(!out.text.contains(" d"), "{}", out.text);
+    // No else: x perhaps unset, its read may stop the thread.
+    let src = "function F takes boolean b returns nothing\n    local real x\n    local real d\n    if b then\n        set x = 1.\n    endif\n    set d = SquareRoot(x * x)\nendfunction\n";
+    assert!(places("unused-set", src, &Text::new(src), Dialect::JassVm).is_empty());
+    assert!(places("unused-local", src, &Text::new(src), Dialect::JassVm).is_empty());
+}

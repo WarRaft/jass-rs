@@ -132,7 +132,7 @@ pub fn fix(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool) -> Fixed 
             }
             // What the fixed text must mean: the program, but for the lines
             // the places take out of it (an unused local's).
-            let old = places.iter().any(|p| p.gone.is_some() || p.inv.is_some()).then(|| tree(&out.text, dialect)).flatten();
+            let old = places.iter().any(|p| !p.gone.is_empty() || p.inv.is_some()).then(|| tree(&out.text, dialect)).flatten();
             let keeps = |fixed: &str, chosen: &[&Place]| keeps(fixed, dialect, old.as_ref(), &want, chosen);
             let made = |chosen: &[&Place]| apply_edits(&out.text, &edits(&text, chosen));
             let every: Vec<&Place> = places.iter().collect();
@@ -200,7 +200,7 @@ pub fn actions(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, from:
             continue;
         }
         let Some(want) = want.get_or_insert_with(|| meaning(src, dialect, &[])).clone() else { return out };
-        if here.iter().any(|p| p.gone.is_some() || p.inv.is_some()) && old.is_none() {
+        if here.iter().any(|p| !p.gone.is_empty() || p.inv.is_some()) && old.is_none() {
             old = tree(src, dialect);
         }
         let proved = |chosen: &[&Place]| keeps(&apply_edits(src, &edits(&text, chosen)), dialect, old.as_ref(), &want, chosen);
@@ -227,7 +227,7 @@ pub fn actions(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, from:
 /// before), but for what the places `chosen` take out or turn round of its
 /// tree `old`.
 fn keeps(fixed: &str, dialect: Dialect, old: Option<&parser_rs::Node>, want: &str, chosen: &[&Place]) -> bool {
-    let gone: Vec<usize> = chosen.iter().filter_map(|p| p.gone).collect();
+    let gone: Vec<usize> = chosen.iter().flat_map(|p| p.gone.iter().copied()).collect();
     let inv: Vec<(usize, Inv)> = chosen.iter().filter_map(|p| p.inv).collect();
     let want = match old {
         Some(t) if !gone.is_empty() || !inv.is_empty() => render_inv(t, &gone, &inv),
@@ -254,7 +254,7 @@ fn edits(text: &Text, chosen: &[&Place]) -> Vec<Edit> {
 /// local it takes out of the program (`unused-local`'s).
 struct Place {
     chars: Vec<usize>,
-    gone: Option<usize>,
+    gone: Vec<usize>,
     /// Characters `from..to` replaced by a text (an operator turned
     /// round, `not (` and `)` put around a condition).
     repl: Vec<(usize, usize, String)>,
@@ -265,7 +265,7 @@ struct Place {
 
 impl From<Vec<usize>> for Place {
     fn from(chars: Vec<usize>) -> Self {
-        Place { chars, gone: None, repl: Vec::new(), inv: None }
+        Place { chars, gone: Vec::new(), repl: Vec::new(), inv: None }
     }
 }
 
@@ -487,8 +487,23 @@ fn dead(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, 
                 continue;
             }
             let ok = |e: &crate::ast::Expr| expr_effect(e, scope, &world).droppable();
+            // A local only set (never read) goes with its sets.
+            let mut with_sets: Vec<usize> = Vec::new();
             let go = match (name, st) {
-                ("unused-local", Stmt::Local { name: v, initializer, .. }) => named(v) == 1 && initializer.as_ref().is_none_or(ok),
+                ("unused-local", Stmt::Local { name: v, initializer, .. }) if named(v) == 1 => initializer.as_ref().is_none_or(ok),
+                ("unused-local", Stmt::Local { name: v, initializer, .. }) => {
+                    let with: &[(&Stmt, &Scope)] = sets_of.get(v.as_str()).map_or(&[], |l| l.as_slice());
+                    let mut inside = 0;
+                    let mut all = initializer.as_ref().is_none_or(ok);
+                    for (s, at) in with {
+                        let Stmt::Set { index, value, .. } = s else { continue };
+                        inside += 1 + index.as_ref().map_or(0, |i| mentions(i, v)) + mentions(value, v);
+                        let ok = |e: &crate::ast::Expr| expr_effect(e, at, &world).droppable();
+                        all &= ok(value) && index.as_ref().is_none_or(ok) && lines[&stmt_line(s)] == 1;
+                        with_sets.push(stmt_line(s));
+                    }
+                    all && !with.is_empty() && named(v) == 1 + inside
+                }
                 ("unused-set", Stmt::Set { name: v, index, value, .. }) if scope.own.contains(v) => {
                     // Every other place it's named: a set to it, or in what one sets it to.
                     let with: &[(&Stmt, &Scope)] = sets_of.get(v.as_str()).map_or(&[], |l| l.as_slice());
@@ -526,8 +541,16 @@ fn dead(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, 
             if !go {
                 continue;
             }
-            if let Some(chars) = statement_chars(own, comments, text, line) {
-                out.push(Place { chars, gone: Some(line), repl: Vec::new(), inv: None });
+            let with_sets_len = with_sets.len();
+            let mut chars = Vec::new();
+            let mut gone = Vec::new();
+            for l in std::iter::once(line).chain(with_sets) {
+                let Some(c) = statement_chars(own, comments, text, l) else { break };
+                chars.extend(c);
+                gone.push(l);
+            }
+            if gone.len() == 1 + with_sets_len {
+                out.push(Place { chars, gone, repl: Vec::new(), inv: None });
             }
         }
     }
@@ -612,7 +635,7 @@ fn ifs(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, p
                     if !alone || comment_in((*line, 1), (*end_line + 1, 1)) {
                         continue;
                     }
-                    out.push(Place { chars: (text.at(*line, 1)..text.at(*end_line + 1, 1)).collect(), gone: Some(*line), repl: Vec::new(), inv: None });
+                    out.push(Place { chars: (text.at(*line, 1)..text.at(*end_line + 1, 1)).collect(), gone: vec![*line], repl: Vec::new(), inv: None });
                 }
                 "empty-then" => {
                     let (Some(body), Some(es), [(cond, then)]) = (else_branch, else_span, branches.as_slice()) else { continue };
@@ -662,7 +685,7 @@ fn ifs(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, p
                             Inv::Wrap
                         }
                     };
-                    out.push(Place { chars, gone: None, repl, inv: Some((*line, how)) });
+                    out.push(Place { chars, gone: Vec::new(), repl, inv: Some((*line, how)) });
                 }
                 _ => {}
             }
@@ -754,11 +777,22 @@ fn walk<'a>(body: &'a [crate::ast::Stmt], scope: &mut crate::effect::Scope, out:
                 scope.set.insert(name.clone());
             }
             Stmt::If { branches, else_branch, .. } => {
-                for (_, b) in branches {
-                    walk(b, &mut scope.clone(), out);
+                // Set after it: what every way through sets (a way that
+                // returns goes on nowhere); with no else, one way sets nothing.
+                let mut after: Option<std::collections::HashSet<String>> = else_branch.is_none().then(|| scope.set.clone());
+                for b in branches.iter().map(|(_, b)| b).chain(else_branch.iter()) {
+                    let mut inner = scope.clone();
+                    walk(b, &mut inner, out);
+                    if matches!(b.last(), Some(Stmt::Return { .. })) {
+                        continue;
+                    }
+                    after = Some(match after {
+                        None => inner.set,
+                        Some(a) => a.intersection(&inner.set).cloned().collect(),
+                    });
                 }
-                if let Some(b) = else_branch {
-                    walk(b, &mut scope.clone(), out);
+                if let Some(a) = after {
+                    scope.set = a;
                 }
             }
             Stmt::Loop { body, .. } => walk(body, &mut scope.clone(), out),
