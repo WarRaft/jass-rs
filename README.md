@@ -13,7 +13,9 @@ source with it).
   (`strict::check`: files glued as one script), `names.rs`
   (`Declarations::of`, `names::check`), `doc.rs` (doc comments),
   `semantic.rs`, `format.rs`, `fix.rs` (fixes), `effect.rs` (what a call
-  does: `@pure`, `@effect`), `execute.rs` (`ExecuteFunc`'s name worked out as the map is
+  does: `@pure`, `@effect`), `inline.rs` (functions that needn't be: one thing called once
+  inlined, empty ones dropped with their calls, for the names the project
+  chooses), `execute.rs` (`ExecuteFunc`'s name worked out as the map is
   built: a literal, `+` of them, constants and locals set once of them;
   `dynamic-execute-func` where it can't be), `declarations.rs` (the site's base, made by
   `declarations.sh`), `array_struct.rs`, `string_hash.rs`,

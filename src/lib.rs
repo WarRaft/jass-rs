@@ -6,6 +6,7 @@ pub mod effect;
 pub mod execute;
 pub mod fix;
 pub mod format;
+pub mod inline;
 pub mod html;
 pub mod lexer;
 pub mod lint;

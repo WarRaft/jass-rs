@@ -42,6 +42,9 @@ pub fn lint_with(program: &Program, options: &Options) -> Vec<Diagnostic> {
     check_duplicate_global_names(program, &mut diags);
     lint_items(&program.items, &mut diags);
     crate::execute::check(program, &mut diags);
+    for f in crate::inline::empty(program) {
+        diags.push(Diagnostic::warning(parser_rs::rule::EMPTY_FUNCTION, format!("function '{}' has nothing in it", f.sig.name), f.sig.line));
+    }
     diags.sort_by_key(|d| d.line);
     diags
 }

@@ -88,6 +88,18 @@ pub const FIXES: &[FixKind] = &[
         does: "a function nothing in the project calls or names (`unused-function`'s, not suppressed) removed, its lines with it (comments above it kept)",
     },
     FixKind {
+        name: "empty-function",
+        strict: false,
+        rule: None,
+        does: "a function with nothing in it removed with its calls (each alone on its line, its arguments doing at most `@effect read`), when nothing else in the project names it",
+    },
+    FixKind {
+        name: "inline-function",
+        strict: false,
+        rule: None,
+        does: "a function of no parameters doing one thing, called once in its file (`inline-function`'s), put in place of the call (a value in parentheses, a statement as its line) and removed; given as code (`function F`) or named in a string it stays",
+    },
+    FixKind {
         name: "redundant-globals",
         strict: false,
         rule: Some(parser_rs::rule::GLOBAL_OUTSIDE_GLOBALS),
@@ -114,6 +126,8 @@ impl FixKind {
             "redundant-globals" => "Remove 'globals' and 'endglobals'",
             "unused-global" => "Remove the unused global",
             "unused-function" => "Remove the unused function",
+            "empty-function" => "Remove the empty function and its calls",
+            "inline-function" => "Put the function in place of its call",
             _ => self.does,
         }
     }

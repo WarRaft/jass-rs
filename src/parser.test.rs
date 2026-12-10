@@ -559,7 +559,7 @@ fn the_manuals_syntax() {
 
 #[test]
 fn an_inject_block_isnt_top_level_code() {
-    let p = vjass("//! inject main\n    call InitBlizzard()\n    //! dovjassinit\n//! endinject\nfunction F takes nothing returns nothing\nendfunction\n");
+    let p = vjass("//! inject main\n    call InitBlizzard()\n    //! dovjassinit\n//! endinject\nfunction F takes nothing returns nothing\n    call F()\nendfunction\n");
     assert!(matches!(p.items.as_slice(), [TopLevel::Function(_)]), "{:?}", p.items);
     assert!(crate::lint(&p).is_empty());
 }
