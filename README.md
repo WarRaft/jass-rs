@@ -881,7 +881,10 @@ all of them, and the fixes that read the program (`empty-if`,
 - **Strict JASS stays the game's.** `empty-else` and
   `redundant-parentheses` are made in every dialect; `redundant-call`,
   `redundant-set`, `redundant-local`, `redundant-nothing` (`takes
-  nothing`, `returns nothing`), `life-405` (`alive`: a unit's life
+  nothing`, `returns nothing`), `boolean-compare` (`boolean`: a
+  boolean against `true`, `false`, `null` written as itself or `not` it;
+  the game's VM compares booleans by truth, null as false: wc3-run's
+  `tests/maps/booleans`), `life-405` (`alive`: a unit's life
   against 0.405 written with common.ai's `UnitAlive`, which `ai` and a
   build declare), `redundant-null` (`leak`: a local's
   null nothing reads after, the build's to make) and

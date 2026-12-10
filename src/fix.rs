@@ -76,6 +76,12 @@ pub const FIXES: &[FixKind] = &[
         does: "'takes nothing' and 'returns nothing' removed",
     },
     FixKind {
+        name: "boolean-compare",
+        strict: true,
+        rule: None,
+        does: "a boolean compared with true, false or null written as itself (`x == true`, `x != false`, `x != null`) or `not` it (`x == false`, `x != true`, `x == null`), `boolean-compare`'s",
+    },
+    FixKind {
         name: "life-405",
         strict: false,
         rule: None,
@@ -138,6 +144,7 @@ impl FixKind {
             "redundant-globals" => "Remove 'globals' and 'endglobals'",
             "redundant-null" => "Remove the null the build sets",
             "life-405" => "Write it with UnitAlive",
+            "boolean-compare" => "Write the boolean as it is",
             "unused-global" => "Remove the unused global",
             "unused-function" => "Remove the unused function",
             "empty-function" => "Remove the empty function and its calls",
@@ -867,7 +874,7 @@ fn expr_type(e: &crate::ast::Expr, f: &crate::ast::FunctionDecl, stmts: &[(&crat
 }
 
 /// The game's globals' types, from [`crate::declarations::DECLARATIONS`].
-fn game_types() -> &'static HashMap<String, String> {
+pub(crate) fn game_types() -> &'static HashMap<String, String> {
     static T: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
     T.get_or_init(|| {
         let mut m = HashMap::new();
@@ -886,7 +893,7 @@ fn game_types() -> &'static HashMap<String, String> {
 }
 
 /// The game's natives' and functions' return types (none: `nothing`).
-fn game_returns() -> &'static HashMap<&'static str, String> {
+pub(crate) fn game_returns() -> &'static HashMap<&'static str, String> {
     static R: std::sync::OnceLock<HashMap<&'static str, String>> = std::sync::OnceLock::new();
     R.get_or_init(|| {
         let mut m = HashMap::new();

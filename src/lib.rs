@@ -1,6 +1,7 @@
 pub mod ai;
 pub mod alive;
 pub mod array_struct;
+pub mod boolean;
 pub mod ast;
 pub mod declarations;
 pub mod doc;
@@ -21,6 +22,7 @@ pub mod semantic;
 pub mod strict;
 pub mod string_hash;
 pub mod token;
+pub mod walk;
 
 pub use ast::{ColumnEncoding, Program, Span};
 pub use lexer::Dialect;
