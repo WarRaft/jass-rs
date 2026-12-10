@@ -76,6 +76,18 @@ pub const FIXES: &[FixKind] = &[
         does: "'takes nothing' and 'returns nothing' removed",
     },
     FixKind {
+        name: "unused-global",
+        strict: false,
+        rule: None,
+        does: "a global nothing in the project uses (`unused-global`'s, not suppressed) removed, its line with it, when its value does at most `@effect read`",
+    },
+    FixKind {
+        name: "unused-function",
+        strict: false,
+        rule: None,
+        does: "a function nothing in the project calls or names (`unused-function`'s, not suppressed) removed, its lines with it (comments above it kept)",
+    },
+    FixKind {
         name: "redundant-globals",
         strict: false,
         rule: Some(parser_rs::rule::GLOBAL_OUTSIDE_GLOBALS),
@@ -100,6 +112,8 @@ impl FixKind {
             "redundant-local" => "Remove 'local'",
             "redundant-nothing" => "Remove 'takes nothing' and 'returns nothing'",
             "redundant-globals" => "Remove 'globals' and 'endglobals'",
+            "unused-global" => "Remove the unused global",
+            "unused-function" => "Remove the unused function",
             _ => self.does,
         }
     }
@@ -174,6 +188,66 @@ pub fn fix(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool) -> Fixed 
         }
     }
     out
+}
+
+/// `src` (read in `dialect`) without the globals `globals` and the
+/// functions `functions` it declares at its top (in a `globals` block or
+/// outside, not in a library): what the project finds unused
+/// (`unused-global`, `unused-function`). A global goes only alone on its
+/// line and when its value does at most `@effect read`; a function, its
+/// lines from `function` to `endfunction`. The text, and how many of each
+/// went; code that doesn't parse is left as it is.
+pub fn remove(src: &str, dialect: Dialect, globals: &std::collections::HashSet<String>, functions: &std::collections::HashSet<String>) -> (String, usize, usize) {
+    use crate::ast::TopLevel;
+    use crate::effect::{Code, Scope, expr_effect, game};
+    let Ok(program) = crate::parse_with(src, dialect) else { return (src.to_string(), 0, 0) };
+    let text = Text::new(src);
+    let lexed = tokenize_lossy(src, dialect.spec());
+    let toks: Vec<&Token> = lexed.tokens.iter().filter(|t| !matches!(t.kind, TokenKind::Eof)).collect();
+    let world = Code::new(&program, Some(src), game());
+    let scope = Scope::default();
+    let line_chars = |from: usize, to: usize| -> Vec<usize> { (text.at(from, 1)..text.at(to + 1, 1)).collect() };
+    let (mut chars, mut ng, mut nf) = (Vec::new(), 0, 0);
+    let mut global = |g: &crate::ast::GlobalDecl, chars: &mut Vec<usize>| {
+        // Not on a line of `globals` or `endglobals`.
+        let alone = !toks.iter().any(|t| t.line == g.line && matches!(t.kind, TokenKind::Keyword(Kw::Globals | Kw::EndGlobals)));
+        let one = program.items.iter().filter_map(|i| match i {
+            TopLevel::Globals(gs) => Some(gs.iter().filter(|x| x.line == g.line).count()),
+            TopLevel::Global(x) => Some(usize::from(x.line == g.line)),
+            _ => None,
+        }).sum::<usize>() == 1;
+        let quiet = g.initializer.as_ref().is_none_or(|e| expr_effect(e, &scope, &world).droppable());
+        if globals.contains(&g.name) && alone && one && quiet {
+            chars.extend(line_chars(g.line, g.line));
+            ng += 1;
+        }
+    };
+    for item in &program.items {
+        match item {
+            TopLevel::Globals(gs) => gs.iter().for_each(|g| global(g, &mut chars)),
+            TopLevel::Global(g) => global(g, &mut chars),
+            TopLevel::Function(f) if functions.contains(&f.sig.name) => {
+                let first = toks.partition_point(|t| t.line < f.sig.line);
+                let Some(end) = toks[first..].iter().find(|t| matches!(t.kind, TokenKind::Keyword(Kw::EndFunction))).map(|t| t.line) else { continue };
+                // Nothing else on its first and last lines.
+                let shares = |l: usize| toks.iter().any(|t| t.line == l && (t.line < f.sig.line || t.line > end));
+                if shares(f.sig.line) || shares(end) || toks[..first].last().is_some_and(|t| t.line == f.sig.line) || toks.get(toks.partition_point(|t| t.line <= end)).is_some_and(|t| t.line == end) {
+                    continue;
+                }
+                chars.extend(line_chars(f.sig.line, end));
+                nf += 1;
+            }
+            _ => {}
+        }
+    }
+    if chars.is_empty() {
+        return (src.to_string(), 0, 0);
+    }
+    let out = apply_edits(src, &text.deletions(chars));
+    if crate::parse_with(&out, dialect).is_err() {
+        return (src.to_string(), 0, 0);
+    }
+    (out, ng, nf)
 }
 
 /// A fix that can be made alone at some lines (the editor's light bulb):

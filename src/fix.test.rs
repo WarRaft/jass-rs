@@ -294,3 +294,13 @@ fn jass_vm_loses_globals_and_endglobals() {
     let noted = "globals // the map's\n    integer a = 0\nendglobals\n";
     assert_eq!(text(noted, Dialect::JassVm), noted);
 }
+
+#[test]
+fn what_the_project_finds_unused_is_removed() {
+    let src = "globals\n    integer used = 0\n    integer lonely = 0\n    group made = CreateGroup()\n    real calm = 1.5\nendglobals\n// says hi\nfunction Gone takes nothing returns nothing\n    call BJDebugMsg(\"hi\")\nendfunction\nfunction Kept\n    used = 1\nendfunction\n";
+    let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<std::collections::HashSet<_>>();
+    let (out, g, f) = remove(src, Dialect::JassVm, &names(&["lonely", "made", "calm"]), &names(&["Gone"]));
+    // CreateGroup makes something: its global stays.
+    assert_eq!(out, "globals\n    integer used = 0\n    group made = CreateGroup()\nendglobals\n// says hi\nfunction Kept\n    used = 1\nendfunction\n");
+    assert_eq!((g, f), (2, 1));
+}
