@@ -50,8 +50,8 @@ fn returned_held_and_values_not_handles() {
 fn redundant_nulls_before_leaving() {
     let p = program("function F takes unit p returns unit\n    local unit u = p\n    local group g = null\n    if u == null then\n        set u = null\n        set g = null\n        return u\n    endif\n    call KillUnit(u)\n    set p = null\n    set u = null\n    call DoNothing()\n    set g = null\n    return null\nendfunction\n", Dialect::JassVm);
     let lines: Vec<usize> = super::redundant(&p).iter().map(|d| d.line).collect();
-    // Line 5's u is returned: kept; line 11's u is followed by a call: kept.
-    assert_eq!(lines, vec![6, 13], "{lines:?}");
+    // Line 5's u is returned: kept; 10 and 11: a call after reads neither.
+    assert_eq!(lines, vec![6, 10, 11, 13], "{lines:?}");
     let lint = crate::lint_with(&p, &crate::lint::Options { strict: true, ..Default::default() });
     assert!(!lint.iter().any(|d| d.rule == parser_rs::rule::REDUNDANT_NULL));
 }
@@ -63,4 +63,15 @@ fn the_fix_removes_them() {
     assert!(!out.contains("= null"), "{out}");
     let strict = crate::fix::fix(src, Dialect::Strict, |_| true).text;
     assert!(strict.contains("set u = null"), "{strict}");
+}
+
+#[test]
+fn a_null_nothing_reads_after() {
+    let p = program("function F takes nothing returns nothing\n    local unit u = CreateUnit(Player(0), 'hfoo', 0, 0, 0)\n    local location l = Location(0, 0)\n    call KillUnit(u)\n    set u = null\n    call RemoveLocation(l)\n    set l = null\n    loop\n        exitwhen u == null\n        set u = null\n    endloop\nendfunction\n", Dialect::JassVm);
+    let lines: Vec<usize> = super::redundant(&p).iter().map(|d| d.line).collect();
+    // Line 5's null is read by the loop's exitwhen; line 10's by its next round.
+    assert_eq!(lines, vec![7], "{lines:?}");
+    let p = program("function F takes nothing returns nothing\n    local unit u = CreateUnit(Player(0), 'hfoo', 0, 0, 0)\n    set u = null\n    call DoNothing()\n    set u = CreateUnit(Player(0), 'hfoo', 0, 0, 0)\n    call KillUnit(u)\n    set u = null\n    if true then\n        return\n    endif\n    call DoNothing()\nendfunction\n", Dialect::JassVm);
+    let lines: Vec<usize> = super::redundant(&p).iter().map(|d| d.line).collect();
+    assert_eq!(lines, vec![3, 7], "{lines:?}");
 }

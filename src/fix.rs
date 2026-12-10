@@ -79,7 +79,7 @@ pub const FIXES: &[FixKind] = &[
         name: "redundant-null",
         strict: false,
         rule: None,
-        does: "a local (a parameter) set to null right before a return or the function's end removed (`redundant-null`'s), its line with it (a comment there kept): the build nulls what the game's VM needs",
+        does: "a local (a parameter) set to null that nothing reads after removed (`redundant-null`'s), its line with it (a comment there kept): the build nulls what the game's VM needs",
     },
     FixKind {
         name: "unused-global",

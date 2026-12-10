@@ -8,8 +8,8 @@
 //!   it.
 //! - jass-vm (every other file): wc3-build's `null_handles` nulls them in
 //!   the game's JASS it makes, and wc3-run's VM lets go of everything, so
-//!   the code's own nulls right before a return or the function's end are
-//!   `redundant-null` ([`redundant_nulls`]), which the fix of the name
+//!   the code's own nulls nothing reads after (on every way to where the
+//!   function leaves) are `redundant-null` ([`redundant_nulls`]), which the fix of the name
 //!   removes.
 
 use std::collections::{HashMap, HashSet};
@@ -154,10 +154,11 @@ impl Flow<'_> {
 }
 
 /// Each `set v = null` of `f`'s own local or parameter (not an array's
-/// element) right before a `return` or the function's end, only other
-/// such sets between (the return not reading `v`): (its line, `v`). A
-/// parameter's never was needed; a local's is the build's (for the game's
-/// VM) or no one's (wc3-run's).
+/// element) whose null nothing reads: on every way from it to where the
+/// function leaves, `v` read nowhere before it's set again (a set of it
+/// alone on the way, not reading it); a loop it's in read whole (its next
+/// round). (Its line, `v`.) A parameter's never was needed; a local's is
+/// the build's (for the game's VM) or no one's (wc3-run's).
 pub fn redundant_nulls(f: &FunctionDecl) -> Vec<(usize, String)> {
     let mut own: HashSet<&str> = f.sig.params.iter().map(|p| p.name.as_str()).collect();
     each(&f.body, &mut |s| {
@@ -166,43 +167,87 @@ pub fn redundant_nulls(f: &FunctionDecl) -> Vec<(usize, String)> {
         }
     });
     let mut out = Vec::new();
-    tails(&f.body, true, &own, &mut out);
+    visit(&f.body, &[], &own, &mut out);
     out.sort();
     out
 }
 
-/// The null runs of `body` before its returns (and its end when `last`:
-/// the function's own body).
-fn tails(body: &[Stmt], last: bool, own: &HashSet<&str>, out: &mut Vec<(usize, String)>) {
-    let run = |end: usize, reads: Option<&Expr>, out: &mut Vec<(usize, String)>| {
-        for st in body[..end].iter().rev() {
-            match st {
-                Stmt::Set { name, index: None, op: None, value, line, .. } if matches!(value.kind, ExprKind::Null) && own.contains(name.as_str()) => {
-                    if reads.is_none_or(|e| !mentions(e, name)) {
-                        out.push((*line, name.clone()));
-                    }
-                }
-                _ => break,
-            }
-        }
-    };
+/// What runs after a statement, inner to outer: the rest of a block, or
+/// a loop's whole body (its next round).
+#[derive(Clone, Copy)]
+enum Then<'a> {
+    Rest(&'a [Stmt]),
+    Round(&'a [Stmt]),
+}
+
+fn visit<'a>(body: &'a [Stmt], then: &[Then<'a>], own: &HashSet<&str>, out: &mut Vec<(usize, String)>) {
     for (k, st) in body.iter().enumerate() {
+        let mut inner: Vec<Then<'a>> = vec![Then::Rest(&body[k + 1..])];
+        inner.extend_from_slice(then);
         match st {
-            Stmt::Return { value, .. } => run(k, value.as_ref(), out),
+            Stmt::Set { name, index: None, op: None, value, line, .. } if matches!(value.kind, ExprKind::Null) && own.contains(name.as_str()) => {
+                if dead(&inner, name) {
+                    out.push((*line, name.clone()));
+                }
+            }
             Stmt::If { branches, else_branch, .. } => {
                 for (_, b) in branches {
-                    tails(b, false, own, out);
+                    visit(b, &inner, own, out);
                 }
                 if let Some(b) = else_branch {
-                    tails(b, false, own, out);
+                    visit(b, &inner, own, out);
                 }
             }
-            Stmt::Loop { body, .. } => tails(body, false, own, out),
+            Stmt::Loop { body: lb, .. } => {
+                let mut l = vec![Then::Round(lb.as_slice())];
+                l.extend(inner);
+                visit(lb, &l, own, out);
+            }
             _ => {}
         }
     }
-    if last && !matches!(body.last(), Some(Stmt::Return { .. })) {
-        run(body.len(), None, out);
+}
+
+/// Whether `v`'s value is read nowhere in what runs next (`then`).
+fn dead(then: &[Then], v: &str) -> bool {
+    for t in then {
+        match t {
+            Then::Round(b) => {
+                if b.iter().any(|s| reads(s, v)) {
+                    return false;
+                }
+            }
+            Then::Rest(b) => {
+                for s in b.iter() {
+                    match s {
+                        Stmt::Set { name, index: None, op: None, value, .. } if name == v => return !mentions(value, v),
+                        Stmt::Local { name, initializer, .. } if name == v => return initializer.as_ref().is_none_or(|e| !mentions(e, v)),
+                        Stmt::Return { value, .. } => return value.as_ref().is_none_or(|e| !mentions(e, v)),
+                        s if reads(s, v) => return false,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Whether `s` (what's in it too) may read `v`.
+fn reads(s: &Stmt, v: &str) -> bool {
+    let e = |x: &Expr| mentions(x, v);
+    let block = |b: &[Stmt]| b.iter().any(|s| reads(s, v));
+    match s {
+        Stmt::Local { initializer, .. } => initializer.as_ref().is_some_and(e),
+        Stmt::Set { name, index, op, value, .. } => (op.is_some() && name == v) || index.as_ref().is_some_and(e) || e(value),
+        Stmt::Call { args, .. } => args.iter().any(e),
+        Stmt::If { branches, else_branch, .. } | Stmt::StaticIf { branches, else_branch, .. } => branches.iter().any(|(c, b)| e(c) || block(b)) || else_branch.as_deref().is_some_and(block),
+        Stmt::Loop { body, .. } => block(body),
+        Stmt::ExitWhen { cond, .. } => e(cond),
+        Stmt::Return { value, .. } => value.as_ref().is_some_and(e),
+        Stmt::Debug { stmt, .. } => reads(stmt, v),
+        Stmt::SetMember { target, index, value, .. } => e(target) || index.as_ref().is_some_and(e) || e(value),
+        Stmt::CallMethod { call, .. } => e(call),
     }
 }
 
@@ -300,7 +345,7 @@ pub fn redundant(program: &crate::ast::Program) -> Vec<parser_rs::Diagnostic> {
     let mut out = Vec::new();
     for f in &fs {
         for (line, name) in redundant_nulls(f) {
-            out.push(parser_rs::Diagnostic::warning(parser_rs::rule::REDUNDANT_NULL, format!("'{name}' set to null before the function leaves: the build does it where the game needs it"), line));
+            out.push(parser_rs::Diagnostic::warning(parser_rs::rule::REDUNDANT_NULL, format!("'{name}' set to null, and nothing reads it after: the build nulls it where the game needs it"), line));
         }
     }
     out
