@@ -876,8 +876,10 @@ all of them, and the fixes that read the program (`empty-if`,
   doesn't parse is left as it is.
 - **Strict JASS stays the game's.** `empty-else` and
   `redundant-parentheses` are made in every dialect; `redundant-call`,
-  `redundant-set`, `redundant-local` and `redundant-nothing` (`takes
-  nothing`, `returns nothing`) in every one but strict
+  `redundant-set`, `redundant-local`, `redundant-nothing` (`takes
+  nothing`, `returns nothing`) and `redundant-globals` (`globals` ...
+  `endglobals`: a block is its globals in what a fix must keep) in every
+  one but strict
   (`FixKind::strict`): jass-vm is what all the rest is, vJASS's and the
   other preprocessors' features only switched on over it, and
   not where the lint rule that would report what they write is on

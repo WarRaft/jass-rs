@@ -12,7 +12,8 @@
 //! game's JASS. Any other file is jass-vm's, whatever preprocessors'
 //! features are on over it (vJASS ...: they're features, not another
 //! language), and also loses what jass-vm doesn't need: `call`, `set`,
-//! `local`, `takes nothing`, `returns nothing`.
+//! `local`, `takes nothing`, `returns nothing`, `globals` ... `endglobals`
+//! around its globals.
 
 use std::collections::HashMap;
 
@@ -74,6 +75,12 @@ pub const FIXES: &[FixKind] = &[
         rule: Some(parser_rs::rule::IMPLICIT_SIGNATURE),
         does: "'takes nothing' and 'returns nothing' removed",
     },
+    FixKind {
+        name: "redundant-globals",
+        strict: false,
+        rule: Some(parser_rs::rule::GLOBAL_OUTSIDE_GLOBALS),
+        does: "'globals' and 'endglobals' around globals removed (each on a line of its own), the globals' indentation with them",
+    },
 ];
 
 /// The fix named `name`.
@@ -92,6 +99,7 @@ impl FixKind {
             "redundant-set" => "Remove 'set'",
             "redundant-local" => "Remove 'local'",
             "redundant-nothing" => "Remove 'takes nothing' and 'returns nothing'",
+            "redundant-globals" => "Remove 'globals' and 'endglobals'",
             _ => self.does,
         }
     }
@@ -338,6 +346,15 @@ fn render_inv(tree: &parser_rs::Node, gone: &[usize], inv: &[(usize, Inv)]) -> S
         } else {
             &node.children
         };
+        // A `globals` block is its globals, one by one (jass-vm reads them
+        // anywhere at the top).
+        let spliced;
+        let children = if children.iter().any(|c| c.label == "Globals") {
+            spliced = children.iter().flat_map(|c| if c.label == "Globals" { c.children.clone() } else { vec![c.clone()] }).collect::<Vec<_>>();
+            &spliced
+        } else {
+            children
+        };
         for child in children {
             // An `else` left with nothing (all it had taken) is none.
             if taken(child) || (child.label == "Else" && child.children.iter().all(taken)) {
@@ -432,6 +449,7 @@ fn places_in(name: &str, src: &str, text: &Text, dialect: Dialect, read: &Read) 
         "redundant-set" => keywords(&toks, text, Kw::Set),
         "redundant-local" => keywords(&toks, text, Kw::Local),
         "redundant-nothing" => nothing(&toks, text),
+        "redundant-globals" => globals_blocks(&toks, &lexed.comments, text),
         _ => Vec::new(),
     };
     found.into_iter().map(Place::from).collect()
@@ -909,6 +927,45 @@ fn keywords(toks: &[&Token], text: &Text, kw: Kw) -> Vec<Vec<usize>> {
         let start = text.at(t.line, t.col);
         let end = text.blank_after(text.at(t.line, t.end_col));
         out.push((start..end).collect());
+    }
+    out
+}
+
+/// `globals` ... `endglobals`: both lines (each the keyword alone, a
+/// comment on it keeping the block) and the indentation of every line
+/// between.
+fn globals_blocks(toks: &[&Token], comments: &[Span], text: &Text) -> Vec<Vec<usize>> {
+    let alone = |i: usize| {
+        let line = toks[i].line;
+        !toks.iter().any(|t| t.line == line && !std::ptr::eq(*t, toks[i]))
+            && !comments.iter().any(|c| c.start_line <= line && c.end_line >= line)
+    };
+    let mut out = Vec::new();
+    let mut open = None;
+    for (i, t) in toks.iter().enumerate() {
+        match t.kind {
+            TokenKind::Keyword(Kw::Globals) => open = Some(i),
+            TokenKind::Keyword(Kw::EndGlobals) => {
+                let Some(o) = open.take() else { continue };
+                if !alone(o) || !alone(i) {
+                    continue;
+                }
+                let (from, to) = (toks[o].line, t.line);
+                let mut chars: Vec<usize> = Vec::new();
+                for line in [from, to] {
+                    let start = text.at(line, 1);
+                    let end = text.at(line + 1, 1);
+                    chars.extend(start..end);
+                }
+                for line in from + 1..to {
+                    let start = text.at(line, 1);
+                    chars.extend(start..text.blank_after(start));
+                }
+                chars.sort_unstable();
+                out.push(chars);
+            }
+            _ => {}
+        }
     }
     out
 }

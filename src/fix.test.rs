@@ -282,3 +282,15 @@ fn set_on_every_way_and_only_set() {
     assert!(places("unused-set", src, &Text::new(src), Dialect::JassVm).is_empty());
     assert!(places("unused-local", src, &Text::new(src), Dialect::JassVm).is_empty());
 }
+
+#[test]
+fn jass_vm_loses_globals_and_endglobals() {
+    let src = "globals\n    force udg_IGRAET = null\n    // the waves\n    constant integer WAVES = 3\n    integer array udg_PreD_Dop\nendglobals\nfunction F\n    udg_IGRAET = null\nendfunction\n";
+    let out = all(src, Dialect::JassVm);
+    assert_eq!(out.text, "force udg_IGRAET = null\n// the waves\nconstant integer WAVES = 3\ninteger array udg_PreD_Dop\nfunction F\n    udg_IGRAET = null\nendfunction\n");
+    assert_eq!(out.counts, vec![("redundant-globals", 1)]);
+    // Strict JASS needs them; a comment on their line keeps them.
+    assert_eq!(text(src, Dialect::Strict), src);
+    let noted = "globals // the map's\n    integer a = 0\nendglobals\n";
+    assert_eq!(text(noted, Dialect::JassVm), noted);
+}
