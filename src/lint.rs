@@ -41,6 +41,7 @@ pub fn lint_with(program: &Program, options: &Options) -> Vec<Diagnostic> {
     check_calls_before_declarations(program, &mut diags);
     check_duplicate_global_names(program, &mut diags);
     lint_items(&program.items, &mut diags);
+    crate::execute::check(program, &mut diags);
     diags.sort_by_key(|d| d.line);
     diags
 }

@@ -3,6 +3,7 @@ pub mod ast;
 pub mod declarations;
 pub mod doc;
 pub mod effect;
+pub mod execute;
 pub mod fix;
 pub mod format;
 pub mod html;

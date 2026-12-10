@@ -13,7 +13,9 @@ source with it).
   (`strict::check`: files glued as one script), `names.rs`
   (`Declarations::of`, `names::check`), `doc.rs` (doc comments),
   `semantic.rs`, `format.rs`, `fix.rs` (fixes), `effect.rs` (what a call
-  does: `@pure`, `@effect`), `declarations.rs` (the site's base, made by
+  does: `@pure`, `@effect`), `execute.rs` (`ExecuteFunc`'s name worked out as the map is
+  built: a literal, `+` of them, constants and locals set once of them;
+  `dynamic-execute-func` where it can't be), `declarations.rs` (the site's base, made by
   `declarations.sh`), `array_struct.rs`, `string_hash.rs`,
   `query.rs`, `html.rs`, `printer.rs`, `main.rs`.
 - **Build / test:** `cargo test`; `UPDATE_SNAPSHOTS=1 cargo test --test
