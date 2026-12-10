@@ -8,6 +8,7 @@ pub mod fix;
 pub mod format;
 pub mod inline;
 pub mod html;
+pub mod leak;
 pub mod lexer;
 pub mod lint;
 pub mod names;

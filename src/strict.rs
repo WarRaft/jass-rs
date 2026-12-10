@@ -92,7 +92,7 @@ pub fn check_with(files: &[(&str, &str)], env: &[&Declarations], options: &crate
             return vec![found(d)];
         }
     };
-    let options = crate::lint::Options { source: Some(&text), ..*options };
+    let options = crate::lint::Options { source: Some(&text), strict: true, ..*options };
     let mut out: Vec<Found> = crate::lint_with(&program, &options)
         .into_iter()
         .filter_map(|mut d| {
@@ -103,6 +103,7 @@ pub fn check_with(files: &[(&str, &str)], env: &[&Declarations], options: &crate
             parser_rs::find_rule(d.rule).is_none_or(|r| r.enabled).then_some(d)
         })
         .chain(crate::names::check(&program, env))
+        .chain(crate::leak::check(&program, env))
         .map(found)
         .collect();
     out.sort_by_key(|f| (f.file, f.diagnostic.line));

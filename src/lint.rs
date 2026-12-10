@@ -18,11 +18,14 @@ pub struct Options<'a> {
     pub string_limit: usize,
     /// A concatenation of string literals' bytes at most (vanilla: 4092).
     pub concat_limit: usize,
+    /// Strict JASS (the game's own): `redundant-null` isn't said (its
+    /// nulls are needed: `handle-leak`, [`crate::leak`]).
+    pub strict: bool,
 }
 
 impl Default for Options<'_> {
     fn default() -> Self {
-        Options { source: None, string_limit: 1023, concat_limit: 4092 }
+        Options { source: None, string_limit: 1023, concat_limit: 4092, strict: false }
     }
 }
 
@@ -42,6 +45,9 @@ pub fn lint_with(program: &Program, options: &Options) -> Vec<Diagnostic> {
     check_duplicate_global_names(program, &mut diags);
     lint_items(&program.items, &mut diags);
     crate::execute::check(program, &mut diags);
+    if !options.strict {
+        diags.extend(crate::leak::redundant(program));
+    }
     for f in crate::inline::empty(program) {
         diags.push(Diagnostic::warning(parser_rs::rule::EMPTY_FUNCTION, format!("function '{}' has nothing in it", f.sig.name), f.sig.line));
     }

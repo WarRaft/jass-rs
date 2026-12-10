@@ -76,6 +76,12 @@ pub const FIXES: &[FixKind] = &[
         does: "'takes nothing' and 'returns nothing' removed",
     },
     FixKind {
+        name: "redundant-null",
+        strict: false,
+        rule: None,
+        does: "a local (a parameter) set to null right before a return or the function's end removed (`redundant-null`'s), its line with it (a comment there kept): the build nulls what the game's VM needs",
+    },
+    FixKind {
         name: "unused-global",
         strict: false,
         rule: None,
@@ -124,6 +130,7 @@ impl FixKind {
             "redundant-local" => "Remove 'local'",
             "redundant-nothing" => "Remove 'takes nothing' and 'returns nothing'",
             "redundant-globals" => "Remove 'globals' and 'endglobals'",
+            "redundant-null" => "Remove the null the build sets",
             "unused-global" => "Remove the unused global",
             "unused-function" => "Remove the unused function",
             "empty-function" => "Remove the empty function and its calls",
@@ -526,6 +533,10 @@ fn places_in(name: &str, src: &str, text: &Text, dialect: Dialect, read: &Read) 
         let Some(program) = read.program(src, dialect) else { return Vec::new() };
         return dead(name, src, &toks, &lexed.comments, text, program, read);
     }
+    if name == "redundant-null" {
+        let Some(program) = read.program(src, dialect) else { return Vec::new() };
+        return nulls(&toks, &lexed.comments, text, program, read);
+    }
     if name == "empty-if" || name == "empty-then" {
         let Some(program) = read.program(src, dialect) else { return Vec::new() };
         return ifs(name, src, &toks, &lexed.comments, text, program, read);
@@ -657,6 +668,25 @@ fn dead(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, 
             }
             if gone.len() == 1 + with_sets_len {
                 out.push(Place { chars, gone, repl: Vec::new(), inv: None });
+            }
+        }
+    }
+    out
+}
+
+/// `redundant-null`'s places: each such set alone on its line.
+fn nulls(toks: &[&Token], comments: &[Span], text: &Text, program: &crate::ast::Program, read: &Read) -> Vec<Place> {
+    let mut found = Vec::new();
+    collect_functions(&program.items, &mut found);
+    found.retain(|f| read.wanted(f, toks));
+    let mut out = Vec::new();
+    for f in &found {
+        let first = toks.partition_point(|t| t.line < f.sig.line);
+        let Some(last) = toks[first..].iter().position(|t| matches!(t.kind, TokenKind::Keyword(Kw::EndFunction | Kw::EndMethod))).map(|k| first + k) else { continue };
+        let own = &toks[first..=last];
+        for (line, _) in crate::leak::redundant_nulls(f) {
+            if let Some(chars) = statement_chars(own, comments, text, line) {
+                out.push(Place { chars, gone: vec![line], repl: Vec::new(), inv: None });
             }
         }
     }
