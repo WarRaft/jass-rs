@@ -76,6 +76,12 @@ pub const FIXES: &[FixKind] = &[
         does: "'takes nothing' and 'returns nothing' removed",
     },
     FixKind {
+        name: "life-405",
+        strict: false,
+        rule: None,
+        does: "a unit's life compared with 0.405 (`GetUnitState(u, UNIT_STATE_LIFE) > .405`, `0.405`, either side) written `UnitAlive(u)`, `<` `not UnitAlive(u)` (`life-405`'s; common.ai's native, the build declares it)",
+    },
+    FixKind {
         name: "redundant-null",
         strict: false,
         rule: None,
@@ -131,6 +137,7 @@ impl FixKind {
             "redundant-nothing" => "Remove 'takes nothing' and 'returns nothing'",
             "redundant-globals" => "Remove 'globals' and 'endglobals'",
             "redundant-null" => "Remove the null the build sets",
+            "life-405" => "Write it with UnitAlive",
             "unused-global" => "Remove the unused global",
             "unused-function" => "Remove the unused function",
             "empty-function" => "Remove the empty function and its calls",

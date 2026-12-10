@@ -881,7 +881,9 @@ all of them, and the fixes that read the program (`empty-if`,
 - **Strict JASS stays the game's.** `empty-else` and
   `redundant-parentheses` are made in every dialect; `redundant-call`,
   `redundant-set`, `redundant-local`, `redundant-nothing` (`takes
-  nothing`, `returns nothing`), `redundant-null` (`leak`: a local's
+  nothing`, `returns nothing`), `life-405` (`alive`: a unit's life
+  against 0.405 written with common.ai's `UnitAlive`, which `ai` and a
+  build declare), `redundant-null` (`leak`: a local's
   null nothing reads after, the build's to make) and
   `redundant-globals` (`globals` ...
   `endglobals`: a block is its globals in what a fix must keep) in every

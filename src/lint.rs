@@ -48,6 +48,7 @@ pub fn lint_with(program: &Program, options: &Options) -> Vec<Diagnostic> {
     if !options.strict {
         diags.extend(crate::leak::redundant(program));
     }
+    diags.extend(crate::alive::lint(program));
     for f in crate::inline::empty(program) {
         diags.push(Diagnostic::warning(parser_rs::rule::EMPTY_FUNCTION, format!("function '{}' has nothing in it", f.sig.name), f.sig.line));
     }

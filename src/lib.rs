@@ -1,3 +1,5 @@
+pub mod ai;
+pub mod alive;
 pub mod array_struct;
 pub mod ast;
 pub mod declarations;
