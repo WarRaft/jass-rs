@@ -9,7 +9,7 @@
 //! - jass-vm (every other file): wc3-build's `null_handles` nulls them in
 //!   the game's JASS it makes, and wc3-run's VM lets go of everything, so
 //!   the code's own nulls nothing reads after (on every way to where the
-//!   function leaves) are `redundant-null` ([`redundant_nulls`]), which the fix of the name
+//!   function leaves; not one in a loop) are `redundant-null` ([`redundant_nulls`]), which the fix of the name
 //!   removes.
 
 use std::collections::{HashMap, HashSet};
@@ -154,11 +154,12 @@ impl Flow<'_> {
 }
 
 /// Each `set v = null` of `f`'s own local or parameter (not an array's
-/// element) whose null nothing reads: on every way from it to where the
-/// function leaves, `v` read nowhere before it's set again (a set of it
-/// alone on the way, not reading it); a loop it's in read whole (its next
-/// round). (Its line, `v`.) A parameter's never was needed; a local's is
-/// the build's (for the game's VM) or no one's (wc3-run's).
+/// element), not in a loop, whose null nothing reads: on every way from
+/// it to where the function leaves, `v` read nowhere before it's set
+/// again (a set of it alone on the way, not reading it). (Its line, `v`.)
+/// A null in a loop stays: what its next round reads isn't worked out.
+/// A parameter's never was needed; a local's is the build's (for the
+/// game's VM) or no one's (wc3-run's).
 pub fn redundant_nulls(f: &FunctionDecl) -> Vec<(usize, String)> {
     let mut own: HashSet<&str> = f.sig.params.iter().map(|p| p.name.as_str()).collect();
     each(&f.body, &mut |s| {
@@ -172,17 +173,11 @@ pub fn redundant_nulls(f: &FunctionDecl) -> Vec<(usize, String)> {
     out
 }
 
-/// What runs after a statement, inner to outer: the rest of a block, or
-/// a loop's whole body (its next round).
-#[derive(Clone, Copy)]
-enum Then<'a> {
-    Rest(&'a [Stmt]),
-    Round(&'a [Stmt]),
-}
-
-fn visit<'a>(body: &'a [Stmt], then: &[Then<'a>], own: &HashSet<&str>, out: &mut Vec<(usize, String)>) {
+/// The nulls of `body` (not in a loop), `then` what runs after it (the
+/// rest of each block it's in, inner to outer).
+fn visit<'a>(body: &'a [Stmt], then: &[&'a [Stmt]], own: &HashSet<&str>, out: &mut Vec<(usize, String)>) {
     for (k, st) in body.iter().enumerate() {
-        let mut inner: Vec<Then<'a>> = vec![Then::Rest(&body[k + 1..])];
+        let mut inner: Vec<&'a [Stmt]> = vec![&body[k + 1..]];
         inner.extend_from_slice(then);
         match st {
             Stmt::Set { name, index: None, op: None, value, line, .. } if matches!(value.kind, ExprKind::Null) && own.contains(name.as_str()) => {
@@ -198,35 +193,22 @@ fn visit<'a>(body: &'a [Stmt], then: &[Then<'a>], own: &HashSet<&str>, out: &mut
                     visit(b, &inner, own, out);
                 }
             }
-            Stmt::Loop { body: lb, .. } => {
-                let mut l = vec![Then::Round(lb.as_slice())];
-                l.extend(inner);
-                visit(lb, &l, own, out);
-            }
             _ => {}
         }
     }
 }
 
-/// Whether `v`'s value is read nowhere in what runs next (`then`).
-fn dead(then: &[Then], v: &str) -> bool {
-    for t in then {
-        match t {
-            Then::Round(b) => {
-                if b.iter().any(|s| reads(s, v)) {
-                    return false;
-                }
-            }
-            Then::Rest(b) => {
-                for s in b.iter() {
-                    match s {
-                        Stmt::Set { name, index: None, op: None, value, .. } if name == v => return !mentions(value, v),
-                        Stmt::Local { name, initializer, .. } if name == v => return initializer.as_ref().is_none_or(|e| !mentions(e, v)),
-                        Stmt::Return { value, .. } => return value.as_ref().is_none_or(|e| !mentions(e, v)),
-                        s if reads(s, v) => return false,
-                        _ => {}
-                    }
-                }
+/// Whether `v`'s value is read nowhere in what runs next (`then`, in
+/// order), till a set of it alone or a return.
+fn dead(then: &[&[Stmt]], v: &str) -> bool {
+    for b in then {
+        for s in b.iter() {
+            match s {
+                Stmt::Set { name, index: None, op: None, value, .. } if name == v => return !mentions(value, v),
+                Stmt::Local { name, initializer, .. } if name == v => return initializer.as_ref().is_none_or(|e| !mentions(e, v)),
+                Stmt::Return { value, .. } => return value.as_ref().is_none_or(|e| !mentions(e, v)),
+                s if reads(s, v) => return false,
+                _ => {}
             }
         }
     }

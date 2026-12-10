@@ -69,9 +69,15 @@ fn the_fix_removes_them() {
 fn a_null_nothing_reads_after() {
     let p = program("function F takes nothing returns nothing\n    local unit u = CreateUnit(Player(0), 'hfoo', 0, 0, 0)\n    local location l = Location(0, 0)\n    call KillUnit(u)\n    set u = null\n    call RemoveLocation(l)\n    set l = null\n    loop\n        exitwhen u == null\n        set u = null\n    endloop\nendfunction\n", Dialect::JassVm);
     let lines: Vec<usize> = super::redundant(&p).iter().map(|d| d.line).collect();
-    // Line 5's null is read by the loop's exitwhen; line 10's by its next round.
+    // Line 5's null is read by the loop's exitwhen; line 10's in a loop.
     assert_eq!(lines, vec![7], "{lines:?}");
     let p = program("function F takes nothing returns nothing\n    local unit u = CreateUnit(Player(0), 'hfoo', 0, 0, 0)\n    set u = null\n    call DoNothing()\n    set u = CreateUnit(Player(0), 'hfoo', 0, 0, 0)\n    call KillUnit(u)\n    set u = null\n    if true then\n        return\n    endif\n    call DoNothing()\nendfunction\n", Dialect::JassVm);
     let lines: Vec<usize> = super::redundant(&p).iter().map(|d| d.line).collect();
     assert_eq!(lines, vec![3, 7], "{lines:?}");
+}
+
+#[test]
+fn nulls_in_loops_stay() {
+    let p = program("function F takes nothing returns nothing\n    local unit u\n    local integer i = 0\n    loop\n        exitwhen i > 2\n        set u = CreateUnit(Player(0), 'hfoo', 0, 0, 0)\n        call KillUnit(u)\n        if i == 1 then\n            set u = null\n        endif\n        set u = null\n        set i = i + 1\n    endloop\nendfunction\n", Dialect::JassVm);
+    assert!(super::redundant(&p).is_empty());
 }
