@@ -112,6 +112,12 @@ pub const FIXES: &[FixKind] = &[
         does: "a function with nothing in it removed with its calls (each alone on its line, its arguments doing at most `@effect read`), when nothing else in the project names it",
     },
     FixKind {
+        name: "condition-chain",
+        strict: true,
+        rule: None,
+        does: "a boolean function of 'if' guards each returning true or false, then a 'return' (World Editor's conditions, `Trig_..._Func002C`), written as one 'return' of their conditions (`not E and ...` for a guard returning false, `E or ...` for one returning true, in order); `not E` written as `empty-then` turns E round",
+    },
+    FixKind {
         name: "inline-function",
         strict: false,
         rule: None,
@@ -149,6 +155,7 @@ impl FixKind {
             "unused-function" => "Remove the unused function",
             "empty-function" => "Remove the empty function and its calls",
             "inline-function" => "Put the function in place of its call",
+            "condition-chain" => "Write the conditions as one 'return'",
             _ => self.does,
         }
     }
@@ -189,7 +196,7 @@ pub fn fix(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool) -> Fixed 
             }
             // What the fixed text must mean: the program, but for the lines
             // the places take out of it (an unused local's).
-            let old = places.iter().any(|p| !p.gone.is_empty() || p.inv.is_some()).then(|| tree(&out.text, dialect)).flatten();
+            let old = places.iter().any(|p| !p.gone.is_empty() || p.inv.is_some() || p.chain.is_some()).then(|| tree(&out.text, dialect)).flatten();
             let keeps = |fixed: &str, chosen: &[&Place]| keeps(fixed, dialect, old.as_ref(), &want, chosen);
             let made = |chosen: &[&Place]| apply_edits(&out.text, &edits(&text, chosen));
             let every: Vec<&Place> = places.iter().collect();
@@ -347,7 +354,9 @@ pub fn actions(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, from:
 fn keeps(fixed: &str, dialect: Dialect, old: Option<&parser_rs::Node>, want: &str, chosen: &[&Place]) -> bool {
     let gone: Vec<usize> = chosen.iter().flat_map(|p| p.gone.iter().copied()).collect();
     let inv: Vec<(usize, Inv)> = chosen.iter().filter_map(|p| p.inv).collect();
+    let chains: Vec<&(usize, Vec<(bool, Inv)>)> = chosen.iter().filter_map(|p| p.chain.as_ref()).collect();
     let want = match old {
+        Some(t) if !chains.is_empty() => render_inv(&chained(t, &chains), &gone, &inv),
         Some(t) if !gone.is_empty() || !inv.is_empty() => render_inv(t, &gone, &inv),
         _ => want.to_string(),
     };
@@ -379,11 +388,15 @@ struct Place {
     /// An `if`'s line and how its condition is turned round
     /// (`empty-then`'s).
     inv: Option<(usize, Inv)>,
+    /// A function's line and its guards (`condition-chain`'s): what each
+    /// returns and, of one returning false, how its condition is turned
+    /// round; its body one `return` of them.
+    chain: Option<(usize, Vec<(bool, Inv)>)>,
 }
 
 impl From<Vec<usize>> for Place {
     fn from(chars: Vec<usize>) -> Self {
-        Place { chars, gone: Vec::new(), repl: Vec::new(), inv: None }
+        Place { chars, gone: Vec::new(), repl: Vec::new(), inv: None, chain: None }
     }
 }
 
@@ -508,6 +521,62 @@ fn turn(node: &parser_rs::Node, how: Inv) -> parser_rs::Node {
     n
 }
 
+/// `tree` with the functions at `chains`' lines as `condition-chain`
+/// writes them: one `return` of their guards' conditions.
+fn chained(tree: &parser_rs::Node, chains: &[&(usize, Vec<(bool, Inv)>)]) -> parser_rs::Node {
+    fn line_of(l: &str) -> Option<usize> {
+        l.rsplit_once(" (line ")?.1.strip_suffix(')')?.parse().ok()
+    }
+    let mut t = tree.clone();
+    fn go(n: &mut parser_rs::Node, chains: &[&(usize, Vec<(bool, Inv)>)]) {
+        if n.label.starts_with("Function ")
+            && let Some((_, guards)) = line_of(&n.label).and_then(|l| chains.iter().find(|(x, _)| *x == l))
+            && n.children.len() == guards.len() + 1
+        {
+            let ret = n.children.last().expect("a return").clone();
+            let mut acc = ret.children[0].clone();
+            for (i, (returns, how)) in guards.iter().enumerate().rev() {
+                let cond = n.children[i].children[0].children[0].clone();
+                acc = if *returns {
+                    if acc.label == "Bool false" { cond } else { parser_rs::Node::with_children("Binary Or", vec![cond, acc]) }
+                } else {
+                    let t = turn_cond(&cond, *how);
+                    if acc.label == "Bool true" { t } else { parser_rs::Node::with_children("Binary And", vec![t, acc]) }
+                };
+            }
+            n.children = vec![parser_rs::Node::with_children(&ret.label, vec![acc])];
+            return;
+        }
+        for c in &mut n.children {
+            go(c, chains);
+        }
+    }
+    go(&mut t, chains);
+    t
+}
+
+/// A condition's node turned round as `how` says.
+fn turn_cond(cond: &parser_rs::Node, how: Inv) -> parser_rs::Node {
+    match how {
+        Inv::Unnot => cond.children[0].clone(),
+        Inv::Flip => {
+            let mut c = cond.clone();
+            c.label = match cond.label.as_str() {
+                "Binary Eq" => "Binary NotEq",
+                "Binary NotEq" => "Binary Eq",
+                "Binary Lt" => "Binary GtEq",
+                "Binary GtEq" => "Binary Lt",
+                "Binary Gt" => "Binary LtEq",
+                "Binary LtEq" => "Binary Gt",
+                other => other,
+            }
+            .to_string();
+            c
+        }
+        Inv::Wrap => parser_rs::Node::with_children("Unary Not", vec![cond.clone()]),
+    }
+}
+
 /// The places fix `name` changes in `src`, each the characters it
 /// deletes, found by tokens: what the result means is checked by `fix`.
 fn places(name: &str, src: &str, text: &Text, dialect: Dialect) -> Vec<Place> {
@@ -555,6 +624,10 @@ fn places_in(name: &str, src: &str, text: &Text, dialect: Dialect, read: &Read) 
     if name == "empty-if" || name == "empty-then" {
         let Some(program) = read.program(src, dialect) else { return Vec::new() };
         return ifs(name, src, &toks, &lexed.comments, text, program, read);
+    }
+    if name == "condition-chain" {
+        let Some(program) = read.program(src, dialect) else { return Vec::new() };
+        return chains(src, &toks, &lexed.comments, text, program, read);
     }
     let found = match name {
         "empty-else" => empty_else(&toks, &lexed.comments, text),
@@ -683,7 +756,7 @@ fn dead(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, 
                 gone.push(l);
             }
             if gone.len() == 1 + with_sets_len {
-                out.push(Place { chars, gone, repl: Vec::new(), inv: None });
+                out.push(Place { chars, gone, repl: Vec::new(), inv: None, chain: None });
             }
         }
     }
@@ -702,7 +775,7 @@ fn nulls(toks: &[&Token], comments: &[Span], text: &Text, program: &crate::ast::
         let own = &toks[first..=last];
         for (line, _) in crate::leak::redundant_nulls(f) {
             if let Some(chars) = statement_chars(own, comments, text, line) {
-                out.push(Place { chars, gone: vec![line], repl: Vec::new(), inv: None });
+                out.push(Place { chars, gone: vec![line], repl: Vec::new(), inv: None, chain: None });
             }
         }
     }
@@ -738,7 +811,7 @@ fn collect_functions(items: &[crate::ast::TopLevel], out: &mut Vec<crate::ast::F
 /// `then` and `else`), what's from `then`'s end to `else`'s going and
 /// its condition turned round.
 fn ifs(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, program: &crate::ast::Program, read: &Read) -> Vec<Place> {
-    use crate::ast::{ExprKind, Stmt, TopLevel};
+    use crate::ast::{ExprKind, Stmt};
     use crate::effect::{Code, Scope, expr_effect, game};
     let mut found = Vec::new();
     collect_functions(&program.items, &mut found);
@@ -748,25 +821,7 @@ fn ifs(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, p
     }
     let game = game();
     let world = Code::new(program, Some(src), &*game);
-    // The file's globals' and functions' types (the game's after).
-    let mut types: HashMap<String, String> = HashMap::new();
-    let mut returns: HashMap<String, Option<String>> = HashMap::new();
-    for item in &program.items {
-        match item {
-            TopLevel::Globals(g) => {
-                for d in g {
-                    types.insert(d.name.clone(), d.type_name.clone());
-                }
-            }
-            TopLevel::Function(f) => {
-                returns.insert(f.sig.name.clone(), f.sig.returns.clone());
-            }
-            TopLevel::Native(sig) => {
-                returns.insert(sig.name.clone(), sig.returns.clone());
-            }
-            _ => {}
-        }
-    }
+    let (types, returns) = file_types(program);
     let comment_in = |from: (usize, usize), to: (usize, usize)| comments.iter().any(|c| (c.start_line, c.start_col) >= from && (c.start_line, c.start_col) < to);
     let mut out = Vec::new();
     for f in &found {
@@ -788,7 +843,7 @@ fn ifs(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, p
                     if !alone || comment_in((*line, 1), (*end_line + 1, 1)) {
                         continue;
                     }
-                    out.push(Place { chars: (text.at(*line, 1)..text.at(*end_line + 1, 1)).collect(), gone: vec![*line], repl: Vec::new(), inv: None });
+                    out.push(Place { chars: (text.at(*line, 1)..text.at(*end_line + 1, 1)).collect(), gone: vec![*line], repl: Vec::new(), inv: None, chain: None });
                 }
                 "empty-then" => {
                     let (Some(body), Some(es), [(cond, then)]) = (else_branch, else_span, branches.as_slice()) else { continue };
@@ -838,11 +893,143 @@ fn ifs(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, p
                             Inv::Wrap
                         }
                     };
-                    out.push(Place { chars, gone: Vec::new(), repl, inv: Some((*line, how)) });
+                    out.push(Place { chars, gone: Vec::new(), repl, inv: Some((*line, how)), chain: None });
                 }
                 _ => {}
             }
         }
+    }
+    out
+}
+
+/// The file's globals' and functions' types (the game's after:
+/// [`expr_type`]).
+#[allow(clippy::type_complexity)]
+fn file_types(program: &crate::ast::Program) -> (HashMap<String, String>, HashMap<String, Option<String>>) {
+    use crate::ast::TopLevel;
+    let mut types: HashMap<String, String> = HashMap::new();
+    let mut returns: HashMap<String, Option<String>> = HashMap::new();
+    fn go(items: &[TopLevel], types: &mut HashMap<String, String>, returns: &mut HashMap<String, Option<String>>) {
+        for item in items {
+            match item {
+                TopLevel::Globals(g) => {
+                    for d in g {
+                        types.insert(d.name.clone(), d.type_name.clone());
+                    }
+                }
+                TopLevel::Function(f) => {
+                    returns.insert(f.sig.name.clone(), f.sig.returns.clone());
+                }
+                TopLevel::Native(sig) => {
+                    returns.insert(sig.name.clone(), sig.returns.clone());
+                }
+                TopLevel::Library(l) => go(&l.items, types, returns),
+                _ => {}
+            }
+        }
+    }
+    go(&program.items, &mut types, &mut returns);
+    (types, returns)
+}
+
+/// `condition-chain`'s places: each function [`crate::chain::of`] finds
+/// (its header and `endfunction` on lines of their own, no comment in its
+/// body), its body made one `return` of its guards' conditions: a guard
+/// returning false `not E and ...` (`E` turned round as `empty-then`
+/// turns it), one returning true `E or ...`; `and true`, `or false` left
+/// out. `or` binds tighter than `and`: only an `and` in an `or` is put in
+/// parentheses.
+fn chains(src: &str, toks: &[&Token], comments: &[Span], text: &Text, program: &crate::ast::Program, read: &Read) -> Vec<Place> {
+    use crate::ast::{BinOp, Expr, ExprKind, Stmt, UnaryOp};
+    #[derive(Clone, Copy, PartialEq)]
+    enum Top {
+        Atom,
+        And,
+        Or,
+    }
+    let (types, returns) = file_types(program);
+    let src_of = |e: &Expr| crate::walk::text(src, e.span);
+    // Whether `e` is written in parentheses of its own (`(a and b)`).
+    let own = |e: &Expr| src_of(e).starts_with('(') && e.children().first().is_some_and(|c| (c.span.start_line, c.span.start_col) != (e.span.start_line, e.span.start_col));
+    let top = |e: &Expr| match &e.kind {
+        _ if own(e) => Top::Atom,
+        ExprKind::Binary(_, BinOp::And, _) => Top::And,
+        ExprKind::Binary(_, BinOp::Or, _) => Top::Or,
+        _ => Top::Atom,
+    };
+    let nl = if src.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = Vec::new();
+    for f in crate::chain::found(program) {
+        if !read.wanted(f, toks) {
+            continue;
+        }
+        let Some((guards, last)) = crate::chain::of(f) else { continue };
+        let first = guards[0].line;
+        // `endfunction`'s line: the first after the header.
+        let Some(end) = toks.iter().find(|t| t.line > f.sig.line && matches!(t.kind, TokenKind::Keyword(Kw::EndFunction))) else { continue };
+        let end_line = end.line;
+        let alone = first > f.sig.line && toks.iter().filter(|t| t.line == end_line).all(|t| matches!(t.kind, TokenKind::Keyword(Kw::EndFunction))) && !toks.iter().any(|t| t.line > f.sig.line && t.line < first);
+        let commented = comments.iter().any(|c| c.start_line > f.sig.line && c.start_line <= end_line);
+        if !alone || commented {
+            continue;
+        }
+        let mut stmts: Vec<(&Stmt, crate::effect::Scope)> = Vec::new();
+        walk(&f.body, &mut crate::effect::Scope::of(f), &mut stmts);
+        let ty = |e: &Expr| expr_type(e, f, &stmts, &types, &returns);
+        let flip = |op: BinOp, a: &Expr, b: &Expr| -> Option<&'static str> {
+            use BinOp::*;
+            let (ta, tb) = (ty(a)?, ty(b)?);
+            let ints = ta == "integer" && tb == "integer";
+            match op {
+                Eq | NotEq if ta != "real" && tb != "real" => Some(if op == Eq { "!=" } else { "==" }),
+                Lt if ints => Some(">="),
+                GtEq if ints => Some("<"),
+                Gt if ints => Some("<="),
+                LtEq if ints => Some(">"),
+                _ => None,
+            }
+        };
+        let mut hows = Vec::new();
+        // What it returns, built from the last: its text, its loosest
+        // operator, and whether it's a literal true or false.
+        let lit = |e: &Expr| if let ExprKind::BoolLiteral(b) = e.kind { Some(b) } else { None };
+        let mut acc = (src_of(last), top(last), lit(last));
+        let mut terms = Vec::new();
+        for g in &guards {
+            let c = g.cond;
+            if g.returns {
+                terms.push((src_of(c), top(c)));
+                hows.push((true, Inv::Wrap));
+                continue;
+            }
+            let not_kw = toks.iter().any(|t| (t.line, t.col) == (c.span.start_line, c.span.start_col) && t.kind == TokenKind::Keyword(Kw::Not));
+            let (t, how) = match &c.kind {
+                ExprKind::Unary(UnaryOp::Not, x) if not_kw && !own(c) => ((src_of(x), top(x)), Inv::Unnot),
+                ExprKind::Binary(a, op, b) if !own(c) && flip(*op, a, b).is_some() => ((format!("{} {} {}", src_of(a), flip(*op, a, b).expect("just checked"), src_of(b)), Top::Atom), Inv::Flip),
+                ExprKind::Var(_) | ExprKind::Call(..) | ExprKind::ArrayAccess(..) => ((format!("not {}", src_of(c)), Top::Atom), Inv::Wrap),
+                _ if own(c) => ((format!("not {}", src_of(c)), Top::Atom), Inv::Wrap),
+                _ => ((format!("not ({})", src_of(c)), Top::Atom), Inv::Wrap),
+            };
+            terms.push(t);
+            hows.push((false, how));
+        }
+        for (g, t) in guards.iter().zip(terms).rev() {
+            acc = if g.returns {
+                if acc.2 == Some(false) {
+                    (t.0, t.1, None)
+                } else {
+                    let w = |(s, tp): (String, Top)| if tp == Top::And { format!("({s})") } else { s };
+                    (format!("{} or {}", w(t), w((acc.0, acc.1))), Top::Or, None)
+                }
+            } else if acc.2 == Some(true) {
+                (t.0, t.1, None)
+            } else {
+                (format!("{} and {}", t.0, acc.0), Top::And, None)
+            };
+        }
+        let indent: String = text.chars[text.at(first, 1)..].iter().take_while(|c| matches!(c, ' ' | '\t')).collect();
+        let repl = vec![(text.at(first, 1), text.at(end_line, 1), format!("{indent}return {}{nl}", acc.0))];
+        out.push(Place { chars: Vec::new(), gone: Vec::new(), repl, inv: None, chain: Some((f.sig.line, hows)) });
     }
     out
 }
@@ -1179,6 +1366,12 @@ fn parentheses(toks: &[&Token], text: &Text) -> Vec<Place> {
         }
         let prev = o.checked_sub(1).map(|p| toks[p]);
         let next = toks.get(c + 1);
+        // `((a and b))`: the outer pair goes (a group is one operand), the
+        // inner one in the next round, judged where it then is (`not ((a
+        // and b))` without both would be `not a and b`).
+        if o > 0 && group(o - 1) && close[o - 1] == Some(c + 1) {
+            continue;
+        }
         // `(a).b`, `(a)[i]`: what follows reads the group.
         if is_punct(next, Punct::Dot) || is_punct(next, Punct::LBracket) {
             continue;

@@ -2,6 +2,7 @@ pub mod ai;
 pub mod alive;
 pub mod array_struct;
 pub mod boolean;
+pub mod chain;
 pub mod ast;
 pub mod blocks;
 pub mod declarations;

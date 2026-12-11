@@ -50,6 +50,7 @@ pub fn lint_with(program: &Program, options: &Options) -> Vec<Diagnostic> {
     }
     diags.extend(crate::alive::lint(program));
     diags.extend(crate::boolean::lint(program));
+    diags.extend(crate::chain::lint(program));
     for f in crate::inline::empty(program) {
         diags.push(Diagnostic::warning(parser_rs::rule::EMPTY_FUNCTION, format!("function '{}' has nothing in it", f.sig.name), f.sig.line));
     }

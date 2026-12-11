@@ -207,7 +207,7 @@ fn an_empty_if_reading_an_array_by_what_may_be_negative_stays() {
 fn parentheses_round_operands_of_and_go_without_joining_words() {
     let src = "globals\n    rect r = null\nendglobals\nfunction F takes real x, real y returns boolean\n    if(GetRectMinX(r) <= x)and(x <= GetRectMaxX(r))and(GetRectMinY(r) <= y)and(y <= GetRectMaxY(r))then\n        return true\n    endif\n    return (x < y) or (y < x and x > 0)\nendfunction\n";
     assert_eq!(
-        text(src, Dialect::Strict),
+        fix(src, Dialect::Strict, |k| k.name != "condition-chain").text,
         "globals\n    rect r = null\nendglobals\nfunction F takes real x, real y returns boolean\n    if GetRectMinX(r) <= x and x <= GetRectMaxX(r) and GetRectMinY(r) <= y and y <= GetRectMaxY(r) then\n        return true\n    endif\n    return x < y or (y < x and x > 0)\nendfunction\n"
     );
 }
@@ -303,4 +303,58 @@ fn what_the_project_finds_unused_is_removed() {
     // CreateGroup makes something: its global stays.
     assert_eq!(out, "globals\n    integer used = 0\n    group made = CreateGroup()\nendglobals\n// says hi\nfunction Kept\n    used = 1\nendfunction\n");
     assert_eq!((g, f), (2, 1));
+}
+
+/// Only `condition-chain` made.
+fn chain(src: &str, dialect: Dialect) -> String {
+    fix(src, dialect, |k| k.name == "condition-chain").text
+}
+
+#[test]
+fn world_editors_and_condition_is_one_return() {
+    // `if not (C) then return false`: C holds (`not (not x)` is `not x`); `return true` last dropped.
+    let src = "function C takes nothing returns boolean\n    if not (not udg_Override) then\n        return false\n    endif\n    if not (GetUnitTypeId(u) != 0x68666F6F) then\n        return false\n    endif\n    if not (IsUnitAlly(u, p)) then\n        return false\n    endif\n    return true\nendfunction\n";
+    assert_eq!(chain(src, Dialect::Strict), "function C takes nothing returns boolean\n    return (not udg_Override) and (GetUnitTypeId(u) != 0x68666F6F) and (IsUnitAlly(u, p))\nendfunction\n");
+    assert_eq!(text(src, Dialect::Strict), "function C takes nothing returns boolean\n    return not udg_Override and GetUnitTypeId(u) != 0x68666F6F and IsUnitAlly(u, p)\nendfunction\n");
+    // A guard returning false whose condition isn't `not`: turned round.
+    let src = "function C takes integer i, real r returns boolean\n    if i != 3 then\n        return false\n    endif\n    if r < 1. then\n        return false\n    endif\n    if IsUnitAlly(u, p) then\n        return false\n    endif\n    return true\nendfunction\n";
+    assert_eq!(chain(src, Dialect::Strict), "function C takes integer i, real r returns boolean\n    return i == 3 and not (r < 1.) and not IsUnitAlly(u, p)\nendfunction\n");
+}
+
+#[test]
+fn world_editors_or_condition_is_one_return() {
+    let src = "function C takes nothing returns boolean\n    if (a == 1) then\n        return true\n    endif\n    if (b) then\n        return true\n    endif\n    return false\nendfunction\n";
+    assert_eq!(chain(src, Dialect::Strict), "function C takes nothing returns boolean\n    return (a == 1) or (b)\nendfunction\n");
+    // Its parentheses are redundant-parentheses' to take off.
+    assert_eq!(text(src, Dialect::Strict), "function C takes nothing returns boolean\n    return a == 1 or b\nendfunction\n");
+}
+
+#[test]
+fn an_and_in_an_or_keeps_its_meaning() {
+    // `or` binds tighter than `and`: `x or (y and z)` needs them, `not x and (y or z)` not.
+    let src = "function C takes nothing returns boolean\n    if (x) then\n        return true\n    endif\n    if not (y) then\n        return false\n    endif\n    return z\nendfunction\n";
+    assert_eq!(chain(src, Dialect::Strict), "function C takes nothing returns boolean\n    return (x) or ((y) and z)\nendfunction\n");
+    assert_eq!(text(src, Dialect::Strict), "function C takes nothing returns boolean\n    return x or (y and z)\nendfunction\n");
+    let src = "function C takes nothing returns boolean\n    if not (x) then\n        return false\n    endif\n    if (y) then\n        return true\n    endif\n    return z\nendfunction\n";
+    assert_eq!(text(src, Dialect::Strict), "function C takes nothing returns boolean\n    return x and y or z\nendfunction\n");
+}
+
+#[test]
+fn reals_compared_are_wrapped_not_turned() {
+    let src = "function C takes real r returns boolean\n    if not (r < 1.) then\n        return false\n    endif\n    if not (r != 2.) then\n        return false\n    endif\n    return true\nendfunction\n";
+    assert_eq!(chain(src, Dialect::Strict), "function C takes real r returns boolean\n    return (r < 1.) and (r != 2.)\nendfunction\n");
+}
+
+#[test]
+fn a_commented_chain_stays() {
+    let src = "function C takes nothing returns boolean\n    // why\n    if not (x) then\n        return false\n    endif\n    return true\nendfunction\n";
+    assert_eq!(chain(src, Dialect::Strict), src);
+}
+
+#[test]
+fn doubled_parentheses_go_one_pair_at_a_time() {
+    // Both at once would make `not ((a and b))` `not a and b`.
+    let src = "function F takes boolean a, boolean b returns boolean\n    if ((a == b)) then\n        return not ((a and b))\n    endif\n    return false\nendfunction\n";
+    let fixed = fix(src, Dialect::Strict, |k| k.name == "redundant-parentheses");
+    assert_eq!(fixed.text, "function F takes boolean a, boolean b returns boolean\n    if a == b then\n        return not (a and b)\n    endif\n    return false\nendfunction\n");
 }

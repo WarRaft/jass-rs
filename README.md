@@ -918,7 +918,9 @@ all of them, and the fixes that read the program (`empty-if`,
   neighbour of the same level is no matter (all go left to right:
   `(a - b) - c` → `a - b - c`); a left one only in a chain of `or` or of
   `and` (`a or (b or c)`), never `a - (b - c)`. A sign first after an
-  operator keeps them (`a - (-b)`). And the outer of doubled ones. The proof reads a chain
+  operator keeps them (`a - (-b)`). And the outer of doubled ones (the
+  inner judged at the next round, where it then is: `not ((a and b))` →
+  `not (a and b)`; both at once would be `not a and b`). The proof reads a chain
   of `or` (of `and`) as one node however it's grouped (`render`): the
   same operands left to right, the same value. Never a call's or a cast's, never before `.` or
   `[`. The spaces inside them go too, and a space is left where two words
@@ -953,6 +955,23 @@ all of them, and the fixes that read the program (`empty-if`,
   and functions, the game's (`declarations::current`); not known, `not (...)`.
   The proof reads the fixed program against the old one turned round
   the same way (`render_inv`).
+- **A condition chain** (`condition-chain`, `chain.rs`; its lint rule
+  too): a boolean function whose body is guards, `if E then return
+  true|false endif` each (one branch, no `else`, the return alone), then
+  `return X`: World Editor's conditions, found by the body, not the
+  name. Its body becomes one `return`: from the last guard back, one
+  returning false `not E and rest` (E turned round as `empty-then` turns
+  it), one returning true `E or rest`, X the innermost rest; `and true`,
+  `or false` left out. `and`/`or` stop as soon as they know, so the
+  conditions are evaluated as the guards did. `or` binds tighter than
+  `and`: an `and` operand of an `or` gets parentheses, nothing else (`x
+  or (y and z)`, `not x and y or z`); `redundant-parentheses` takes off
+  the guards' own. Only with the header and `endfunction` on lines of
+  their own and no comment in it. The proof is the old tree with the
+  function's body built so (`chained`). `inline::inlinable` counts such
+  a function of no parameters as doing one thing: the editor's Fix makes
+  the chains first, then inlines them (one `if F() then` left with the
+  condition itself).
 
 ## Effects
 

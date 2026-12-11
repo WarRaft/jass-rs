@@ -30,9 +30,10 @@ fn one_thing(f: &FunctionDecl) -> Option<&Stmt> {
 }
 
 /// The functions of `program` (at its top) of no parameters that do one
-/// thing: the candidates of `inline-function`.
+/// thing, or will once `condition-chain` has made their guards one
+/// `return` ([`crate::chain::of`]): the candidates of `inline-function`.
 pub fn inlinable(program: &Program) -> Vec<String> {
-    top(program).filter(|f| one_thing(f).is_some() && !special(&f.sig.name)).map(|f| f.sig.name.clone()).collect()
+    top(program).filter(|f| (one_thing(f).is_some() || (f.sig.params.is_empty() && crate::chain::of(f).is_some())) && !special(&f.sig.name)).map(|f| f.sig.name.clone()).collect()
 }
 
 /// The names `program`'s functions call with no arguments, by name: a
