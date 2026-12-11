@@ -3,6 +3,7 @@ pub mod alive;
 pub mod array_struct;
 pub mod boolean;
 pub mod ast;
+pub mod blocks;
 pub mod declarations;
 pub mod doc;
 pub mod effect;

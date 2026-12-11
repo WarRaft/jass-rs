@@ -832,6 +832,17 @@ left out), the arguments that make a color, each 0-255.
 (`JASSDOC=<its folder>`): all 3031 of `common.j`, `Blizzard.j`,
 `common.ai` read, every `@param` naming an argument.
 
+## Blocks
+
+`blocks::blocks(src, dialect)`: the file's blocks
+(`parser_rs::blocks::Block`) by its tokens, the one place JASS's blocks
+are found: the formatter's levels, the editor's folds and declarations'
+ends, and `blocks::close_after(src, dialect, line)`, what a line broken
+after `line` closes: its left-open opener's closer (`loop` → `endloop`,
+`//! textmacro` → `//! endtextmacro`; an `if` typed above another's
+`endif` too), and the `then` an `if` / `elseif` lacks. What has no body
+(`function interface`, an interface's method) closes nothing.
+
 ## Formatting
 
 `format::format(src, dialect, unit, lines)`: each line moved left or right
