@@ -85,7 +85,7 @@ pub fn blocks(src: &str, dialect: Dialect) -> Vec<Block> {
             let (opener, closer) = directives(e.lang);
             let end = e.close.map(|c| c.start_line);
             let at = (e.open.start_line, e.open.start_col);
-            out.push(Block { opener, closer, line: at.0, col: at.1, head: at, parts: Vec::new(), end, until: end.unwrap_or(past) });
+            out.push(Block { opener, closer, line: at.0, col: at.1, head: at, parts: Vec::new(), end, until: end.unwrap_or(past), stop: e.close.map_or((past, 0), |c| (c.start_line, c.start_col)) });
             // Past its closing directive.
             let after = end.map_or(past, |e| e + 1);
             while i < tokens.len() && tokens[i].line < after {
@@ -109,11 +109,11 @@ pub fn blocks(src: &str, dialect: Dialect) -> Vec<Block> {
         if let Some(opener) = closes(kw) {
             // The innermost of it; those inside it, open, stop here.
             if let Some(k) = stack.iter().rposition(|&b| out[b].opener == opener) {
-                for &b in &stack[k + 1..] {
+                for &b in &stack[k..] {
                     out[b].until = line;
+                    out[b].stop = at;
                 }
                 out[stack[k]].end = Some(line);
-                out[stack[k]].until = line;
                 stack.truncate(k);
             }
             continue;
@@ -131,7 +131,7 @@ pub fn blocks(src: &str, dialect: Dialect) -> Vec<Block> {
         };
         if let Some((opener, closer)) = opens(kw).filter(|_| body) {
             stack.push(out.len());
-            out.push(Block { opener, closer, line, col: at.1, head: (line, here[0].col), parts: Vec::new(), end: None, until: past });
+            out.push(Block { opener, closer, line, col: at.1, head: (line, here[0].col), parts: Vec::new(), end: None, until: past, stop: (past, 0) });
         }
     }
     out
@@ -143,7 +143,9 @@ pub fn braces(src: &str) -> Vec<Block> {
     if !src.contains('{') {
         return Vec::new();
     }
-    parser_rs::blocks::brackets(&tokenize_lossy(src, &zinc_rs::lexer::SPEC).tokens)
+    let mut all = parser_rs::blocks::brackets(&tokenize_lossy(src, &zinc_rs::lexer::SPEC).tokens);
+    all.retain(|b| b.opener == "{");
+    all
 }
 
 /// What a line broken after line `line` of `src` closes
