@@ -3581,8 +3581,11 @@ like the toolbar at the top or a multiboard.
 @effect write"#),
     (r#"BlzFrameClearAllPoints"#, r#"native BlzFrameClearAllPoints takes framehandle frame returns nothing"#, r#"Unbinds all points of frame.
 Useful to move frames with the next SetPoint.
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@effect write"#),
+@effect write
+@patch jvm 0.1"#),
     (r#"BlzFrameClick"#, r#"native BlzFrameClick takes framehandle frame returns nothing"#, r#"Ignores visibility. Triggers `FRAMEEVENT_CONTROL_CLICK`.
 
 Should work with the following frame types: 
@@ -3611,9 +3614,11 @@ children are not included.
     (r#"BlzFrameGetEnable"#, r#"native BlzFrameGetEnable takes framehandle frame returns boolean"#, r#"@async
 @patch Blizzard 1.31.0.11889
 @effect write"#),
-    (r#"BlzFrameGetHeight"#, r#"native BlzFrameGetHeight takes framehandle frame returns real"#, r#"@async
+    (r#"BlzFrameGetHeight"#, r#"native BlzFrameGetHeight takes framehandle frame returns real"#, r#"## jvm
+@async
 @patch Blizzard 1.31.0.11889
-@effect write"#),
+@effect write
+@patch jvm 0.1"#),
     (r#"BlzFrameGetName"#, r#"native BlzFrameGetName takes framehandle frame returns string"#, r#"Returns the string representation of frame name.
 
 Inherited Frames lose their Name.
@@ -3644,9 +3649,11 @@ This value corresponds to the limit set by `BlzFrameSetTextSizeLimit` or the FDF
 @async
 @patch Blizzard 1.31.0.11889
 @effect write"#),
-    (r#"BlzFrameGetWidth"#, r#"native BlzFrameGetWidth takes framehandle frame returns real"#, r#"@async
+    (r#"BlzFrameGetWidth"#, r#"native BlzFrameGetWidth takes framehandle frame returns real"#, r#"## jvm
+@async
 @patch Blizzard 1.31.0.11889
-@effect write"#),
+@effect write
+@patch jvm 0.1"#),
     (r#"BlzFrameIsVisible"#, r#"native BlzFrameIsVisible takes framehandle frame returns boolean"#, r#"Returns visibility status of frame.
 @bug Do not call this native on `String` or `Texture` children of a SimpleFrame; doing so can crash the game.
 @param frame Target frame.
@@ -3667,10 +3674,13 @@ Coords are for the 4:3 Screen
 In widescreen format one can go further left with -x or further right with x > 0.8
 Only some Frames and their Children/Offspring can leave 4:3.
 SimpleFrames, Leaderboard, TimerDialog, Multiboard, ConsoleUIBackdrop
+
+## jvm
 @bug Most Frame-family UI becomes malformed or truncated when any part leaves the 4:3 area. The listed exceptions do not have this restriction. Keep ordinary custom Frame roots inside `0.0 .. 0.8` by `0.0 .. 0.6`.
 @param point framepointtype is a point, position of which you set to move the frame relatively to it.
 @patch Blizzard 1.31.0.11889
-@effect write"#),
+@effect write
+@patch jvm 0.1"#),
     (r#"BlzFrameSetAllPoints"#, r#"native BlzFrameSetAllPoints takes framehandle frame, framehandle relative returns nothing"#, r#"Copies the relative frame's size and position. The relationship remains live,
 so later changes to the relative frame also update this frame.
 
@@ -3680,9 +3690,12 @@ Example:
 BlzHideOriginFrames(true)
 BlzFrameSetAllPoints(BlzGetOriginFrame(ORIGIN_FRAME_WORLD_FRAME, 0), BlzGetOriginFrame(ORIGIN_FRAME_GAME_UI, 0))
 ````
+
+## jvm
 @param frame the frame moved/resized.
 @patch Blizzard 1.31.0.11889
-@effect write"#),
+@effect write
+@patch jvm 0.1"#),
     (r#"BlzFrameSetAlpha"#, r#"native BlzFrameSetAlpha takes framehandle frame, integer alpha returns nothing"#, r#"Affects child-Frames, when they don't have an own Alpha.
 @note Apply alpha after the frame has been parented, anchored and sized. Alpha set on a bare frame can be reset by later layout or parent changes.
 @note A shown, enabled frame can still intercept mouse input at alpha `0`. Disable it or hide it when it should not block frames behind it.
@@ -3743,9 +3756,12 @@ When FrameB moves FrameA's point will keep this rule and moves with it.
 
 Each point of a frame can be placed to one point.
 By placing multiple points of one Frame a Size is enforced.
+
+## jvm
 @note Setting one point does not remove the frame's other anchors. When moving an existing or default frame, call `BlzFrameClearAllPoints` first unless multiple anchors are intentional. Conflicting live anchors can stretch or collapse a frame.
 @patch Blizzard 1.31.0.11889
-@effect write"#),
+@effect write
+@patch jvm 0.1"#),
     (r#"BlzFrameSetScale"#, r#"native BlzFrameSetScale takes framehandle frame, real scale returns nothing"#, r#"Affects child-Frames, when they don't have an own Scale.
 @note Setting a negative scale value may result in the frame being mirrored on both axes.
 @bug Do not call this native on `String` or `Texture` children of a SimpleFrame; doing so can crash the game.
@@ -3753,10 +3769,13 @@ By placing multiple points of one Frame a Size is enforced.
 @patch Blizzard 1.31.0.11889
 @effect write"#),
     (r#"BlzFrameSetSize"#, r#"native BlzFrameSetSize takes framehandle frame, real width, real height returns nothing"#, r#"Sets the frame’s width and height in Blizzard’s screen coordinates.
+
+## jvm
 @note For sprite-based frames, this function may not behave as expected. In most cases, changing the size does not affect the model’s actual display size. Unless you set a special `LayerStyle` property in the FDF (such as `3DWINDOW` or `SETSVIEWPORT`), it is recommended to set the frame’s size to a very small non-zero value (e.g., `0.001`). If you want to control the model’s size, use `BlzFrameSetScale` instead.
 @bug A displayed `TEXTAREA` must be at least `0.03` high. A smaller height can crash the game.
 @patch Blizzard 1.31.0.11889
-@effect write"#),
+@effect write
+@patch jvm 0.1"#),
     (r#"BlzFrameSetSpriteAnimate"#, r#"native BlzFrameSetSpriteAnimate takes framehandle frame, integer primaryProp, integer flags returns nothing"#, r#"Controls a sprite’s animation queue. Supported frame types: `SPRITE`, `STATUSBAR`.
 
 **Example (Lua):**
@@ -3848,10 +3867,13 @@ SimpleFrame `Texture` children.
 @patch Blizzard 1.31.0.11889
 @effect write"#),
     (r#"BlzFrameSetVisible"#, r#"native BlzFrameSetVisible takes framehandle frame, boolean visible returns nothing"#, r#"Sets visibility of a frame and its children.
+
+## jvm
 @bug Do not call this native on `String` or `Texture` children of a SimpleFrame; doing so can crash the game. Show or hide their owning SimpleFrame instead.
 @param visible true is visible, false is invisible.
 @patch Blizzard 1.31.0.11889
-@effect write"#),
+@effect write
+@patch jvm 0.1"#),
     (r#"BlzFrameToPixelX"#, r#"native BlzFrameToPixelX takes real frameX returns integer"#, r#"@patch Blizzard 3.0.0.24268
 @effect write"#),
     (r#"BlzFrameToPixelY"#, r#"native BlzFrameToPixelY takes real frameY returns integer"#, r#"@patch Blizzard 3.0.0.24268
@@ -4011,11 +4033,14 @@ their root frame. Reusing the same `(name, createContext)` pair can overwrite
 the stored lookup.
 
 Example: `BlzGetFrameByName("SimpleHeroLevelBar", 0)`.
+
+## jvm
 @note Inventory and command slots use distinct names such as `"InventoryButton_0"` or `"CommandButton_0"`; the numeric suffix is part of the name, not the `createContext`.
 @note Refer to fdf files for frame names.
 @note The first time a frame enters the map script it takes a handle ID. Never acquire this handle for the first time inside a `GetLocalPlayer()` block. Acquire and cache it for all players first.
 @patch Blizzard 1.31.0.11889
-@effect read"#),
+@effect read
+@patch jvm 0.1"#),
     (r#"BlzGetHUDScale"#, r#"native BlzGetHUDScale takes nothing returns real"#, r#"@patch Blizzard 3.0.1.24360
 @effect read"#),
     (r#"BlzGetItemAbility"#, r#"native BlzGetItemAbility takes item whichItem, integer abilCode returns ability"#, r#"@patch Blizzard 1.31.0.11889
@@ -4054,15 +4079,21 @@ Example: `BlzGetFrameByName("SimpleHeroLevelBar", 0)`.
 @patch Blizzard 1.29.2.9231
 @effect read"#),
     (r#"BlzGetLocalClientHeight"#, r#"native BlzGetLocalClientHeight takes nothing returns integer"#, r#"Gets the height (pixels) of the Warcraft 3 window.
+
+## jvm
 @note This can temporarily return `0` while the client is minimized or changing display state. Be careful when using it in calculations (division by zero) for full-screen layout calculations
 @async
 @patch Blizzard 1.31.0.11889
-@effect read"#),
+@effect read
+@patch jvm 0.1"#),
     (r#"BlzGetLocalClientWidth"#, r#"native BlzGetLocalClientWidth takes nothing returns integer"#, r#"Gets the width (pixels) of the Warcraft 3 window.
+
+## jvm
 @note This can temporarily return `0` while the client is minimized or changing display state. Be careful when using it in calculations (division by zero) for full-screen layout calculations
 @async
 @patch Blizzard 1.31.0.11889
-@effect read"#),
+@effect read
+@patch jvm 0.1"#),
     (r#"BlzGetLocalSpecialEffectX"#, r#"native BlzGetLocalSpecialEffectX takes effect whichEffect returns real"#, r#"Get the X map coordinate (Cartesian System; east-west) of the special effect.
 
 If the effect is attached to something, returns 0.0.
@@ -4172,11 +4203,14 @@ Here is a basic example that creates a custom timerdialog window:
     call BlzFrameSetSize(UIMain, 0.3, 0.7)
 
 *Take a look at the .fdf files in the game’s CASC or point 1.3 (refer to this document’s table of contents for reference) it should give you some ideas.*
+
+## jvm
 @param index Values that are too high return the frame from the last valid index.
 @note The first time a frame enters the map script it takes a handle ID. Never acquire an origin frame for the first time inside a `GetLocalPlayer()` block: reserve it for all players first. After that, local show/hide code can reuse the cached handle.
 @note Some default frames are created only after local UI activity. Quest dialog frames appear after opening the quest dialog, chat frames only exist in multiplayer, and portrait text appears after selecting a unit. Avoid these frames or force their creation for all players before acquiring their handles.
 @patch Blizzard 1.31.0.11889
-@effect read"#),
+@effect read
+@patch jvm 0.1"#),
     (r#"BlzGetPlayerTownHallCount"#, r#"native BlzGetPlayerTownHallCount takes player whichPlayer returns integer"#, r#"Returns total count of player's town hall buildings of any race
 by counting town hall tech tree dependency equivalents `'TWN1'` through `'TWN9'`
 (which probably uses 'utyp' = "TownHall" for initial classification).
@@ -7143,9 +7177,12 @@ endfunction
 @patch Blizzard 1.31.0.11889
 @patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
     (r#"ConvertFramePointType"#, r#"constant native ConvertFramePointType takes integer i returns framepointtype"#, r#"## UjAPI
+
+## jvm
 @pure
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"ConvertFrameState"#, r#"constant native ConvertFrameState takes integer i returns framestate"#, r#"@patch UjAPI 1.1.10.190
 @pure"#),
     (r#"ConvertGameDifficulty"#, r#"constant native ConvertGameDifficulty takes integer i returns gamedifficulty"#, r#"Returns the gamedifficulty that corresponds to the given integer.
@@ -7252,9 +7289,12 @@ endfunction
 ```
 @patch Blizzard 1.07"#),
     (r#"ConvertOriginFrameType"#, r#"constant native ConvertOriginFrameType takes integer i returns originframetype"#, r#"## UjAPI
+
+## jvm
 @pure
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"ConvertOsKeyType"#, r#"constant native ConvertOsKeyType takes integer i returns oskeytype"#, r#"## UjAPI
 @pure
 @patch Blizzard 1.31.0.11889
@@ -9817,32 +9857,59 @@ This also works with CListBox and CMenu.
 @patch Blizzard 1.31.0.11889
 @patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
     (r#"FRAMEPOINT_BOTTOM"#, r#"constant framepointtype FRAMEPOINT_BOTTOM = ConvertFramePointType(7)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"FRAMEPOINT_BOTTOMLEFT"#, r#"constant framepointtype FRAMEPOINT_BOTTOMLEFT = ConvertFramePointType(6)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"FRAMEPOINT_BOTTOMRIGHT"#, r#"constant framepointtype FRAMEPOINT_BOTTOMRIGHT = ConvertFramePointType(8)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"FRAMEPOINT_CENTER"#, r#"constant framepointtype FRAMEPOINT_CENTER = ConvertFramePointType(4)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"FRAMEPOINT_LEFT"#, r#"constant framepointtype FRAMEPOINT_LEFT = ConvertFramePointType(3)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"FRAMEPOINT_RIGHT"#, r#"constant framepointtype FRAMEPOINT_RIGHT = ConvertFramePointType(5)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"FRAMEPOINT_TOP"#, r#"constant framepointtype FRAMEPOINT_TOP = ConvertFramePointType(1)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"FRAMEPOINT_TOPLEFT"#, r#"constant framepointtype FRAMEPOINT_TOPLEFT = ConvertFramePointType(0)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"FRAMEPOINT_TOPRIGHT"#, r#"constant framepointtype FRAMEPOINT_TOPRIGHT = ConvertFramePointType(2)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"FRAME_STATE_CONTROL_CHECK_DISABLED"#, r#"constant framestate FRAME_STATE_CONTROL_CHECK_DISABLED = ConvertFrameState(6)"#, r#"@patch UjAPI 1.1.10.190"#),
     (r#"FRAME_STATE_CONTROL_CHECK_ENABLED"#, r#"constant framestate FRAME_STATE_CONTROL_CHECK_ENABLED = ConvertFrameState(5)"#, r#"@patch UjAPI 1.1.10.190"#),
     (r#"FRAME_STATE_CONTROL_CURRENT"#, r#"constant framestate FRAME_STATE_CONTROL_CURRENT = ConvertFrameState(0)"#, r#"@patch UjAPI 1.1.10.190"#),
@@ -20224,10 +20291,15 @@ endfunction
 @patch Blizzard 1.31.0.11889
 @patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
     (r#"ORIGIN_FRAME_CINEMATIC_PANEL"#, r#"constant originframetype ORIGIN_FRAME_CINEMATIC_PANEL = ConvertOriginFrameType(39)"#, r#"@patch UjAPI 1.0.17.73"#),
-    (r#"ORIGIN_FRAME_COMMAND_BAR"#, r#"constant originframetype ORIGIN_FRAME_COMMAND_BAR = ConvertOriginFrameType(27)"#, r#"@patch UjAPI 1.0.17.73"#),
+    (r#"ORIGIN_FRAME_COMMAND_BAR"#, r#"constant originframetype ORIGIN_FRAME_COMMAND_BAR = ConvertOriginFrameType(27)"#, r#"## jvm
+@patch UjAPI 1.0.17.73
+@patch jvm 0.1"#),
     (r#"ORIGIN_FRAME_COMMAND_BUTTON"#, r#"constant originframetype ORIGIN_FRAME_COMMAND_BUTTON = ConvertOriginFrameType(1)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"ORIGIN_FRAME_COMMAND_BUTTON_AUTOCAST_FRAME"#, r#"constant originframetype ORIGIN_FRAME_COMMAND_BUTTON_AUTOCAST_FRAME = ConvertOriginFrameType(41)"#, r#"@patch UjAPI 1.0.17.73"#),
     (r#"ORIGIN_FRAME_COMMAND_BUTTON_CHARGES_FRAME"#, r#"constant originframetype ORIGIN_FRAME_COMMAND_BUTTON_CHARGES_FRAME = ConvertOriginFrameType(42)"#, r#"@patch UjAPI 1.0.17.73"#),
     (r#"ORIGIN_FRAME_COMMAND_BUTTON_CHARGES_TEXT"#, r#"constant originframetype ORIGIN_FRAME_COMMAND_BUTTON_CHARGES_TEXT = ConvertOriginFrameType(43)"#, r#"@patch UjAPI 1.0.17.73"#),
@@ -20236,30 +20308,50 @@ endfunction
     (r#"ORIGIN_FRAME_CURSOR_FRAME"#, r#"constant originframetype ORIGIN_FRAME_CURSOR_FRAME = ConvertOriginFrameType(44)"#, r#"@patch UjAPI 1.0.18.74"#),
     (r#"ORIGIN_FRAME_FPS_TEXT"#, r#"constant originframetype ORIGIN_FRAME_FPS_TEXT = ConvertOriginFrameType(55)"#, r#"@patch UjAPI 1.1.1.158"#),
     (r#"ORIGIN_FRAME_GAME_UI"#, r#"constant originframetype ORIGIN_FRAME_GAME_UI = ConvertOriginFrameType(0)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"ORIGIN_FRAME_GROUP_BUTTON"#, r#"constant originframetype ORIGIN_FRAME_GROUP_BUTTON = ConvertOriginFrameType(54)"#, r#"@patch UjAPI 1.0.35.127"#),
     (r#"ORIGIN_FRAME_HERO_BAR"#, r#"constant originframetype ORIGIN_FRAME_HERO_BAR = ConvertOriginFrameType(2)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"ORIGIN_FRAME_HERO_BUTTON"#, r#"constant originframetype ORIGIN_FRAME_HERO_BUTTON = ConvertOriginFrameType(3)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"ORIGIN_FRAME_HERO_BUTTON_INDICATOR"#, r#"constant originframetype ORIGIN_FRAME_HERO_BUTTON_INDICATOR = ConvertOriginFrameType(6)"#, r#"## UjAPI
 @patch Blizzard 1.31.0.11889
 @patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
     (r#"ORIGIN_FRAME_HERO_HP_BAR"#, r#"constant originframetype ORIGIN_FRAME_HERO_HP_BAR = ConvertOriginFrameType(4)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"ORIGIN_FRAME_HERO_MANA_BAR"#, r#"constant originframetype ORIGIN_FRAME_HERO_MANA_BAR = ConvertOriginFrameType(5)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
-    (r#"ORIGIN_FRAME_INFO_BAR"#, r#"constant originframetype ORIGIN_FRAME_INFO_BAR = ConvertOriginFrameType(26)"#, r#"@patch UjAPI 1.0.17.73"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
+    (r#"ORIGIN_FRAME_INFO_BAR"#, r#"constant originframetype ORIGIN_FRAME_INFO_BAR = ConvertOriginFrameType(26)"#, r#"## jvm
+@patch UjAPI 1.0.17.73
+@patch jvm 0.1"#),
     (r#"ORIGIN_FRAME_INVENTORY_BAR"#, r#"constant originframetype ORIGIN_FRAME_INVENTORY_BAR = ConvertOriginFrameType(46)"#, r#"@patch UjAPI 1.1.25.270"#),
     (r#"ORIGIN_FRAME_INVENTORY_COVER_FRAME"#, r#"constant originframetype ORIGIN_FRAME_INVENTORY_COVER_FRAME = ConvertOriginFrameType(47)"#, r#"@patch UjAPI 1.0.22.88"#),
     (r#"ORIGIN_FRAME_ITEM_BUTTON"#, r#"constant originframetype ORIGIN_FRAME_ITEM_BUTTON = ConvertOriginFrameType(7)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"ORIGIN_FRAME_ITEM_BUTTON_AUTOCAST_FRAME"#, r#"constant originframetype ORIGIN_FRAME_ITEM_BUTTON_AUTOCAST_FRAME = ConvertOriginFrameType(49)"#, r#"@patch UjAPI 1.0.33.121"#),
     (r#"ORIGIN_FRAME_ITEM_BUTTON_CHARGES_FRAME"#, r#"constant originframetype ORIGIN_FRAME_ITEM_BUTTON_CHARGES_FRAME = ConvertOriginFrameType(50)"#, r#"@patch UjAPI 1.0.33.121"#),
     (r#"ORIGIN_FRAME_ITEM_BUTTON_CHARGES_TEXT"#, r#"constant originframetype ORIGIN_FRAME_ITEM_BUTTON_CHARGES_TEXT = ConvertOriginFrameType(51)"#, r#"@patch UjAPI 1.0.33.121"#),
@@ -20267,30 +20359,48 @@ endfunction
     (r#"ORIGIN_FRAME_LEADERBOARD"#, r#"constant originframetype ORIGIN_FRAME_LEADERBOARD = ConvertOriginFrameType(24)"#, r#"@patch UjAPI 1.0.17.73"#),
     (r#"ORIGIN_FRAME_MEMORY_TEXT"#, r#"constant originframetype ORIGIN_FRAME_MEMORY_TEXT = ConvertOriginFrameType(56)"#, r#"@patch UjAPI 1.1.1.158"#),
     (r#"ORIGIN_FRAME_MINIMAP"#, r#"constant originframetype ORIGIN_FRAME_MINIMAP = ConvertOriginFrameType(8)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"ORIGIN_FRAME_MINIMAP_BUTTON"#, r#"constant originframetype ORIGIN_FRAME_MINIMAP_BUTTON = ConvertOriginFrameType(9)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"ORIGIN_FRAME_MULTIBOARD"#, r#"constant originframetype ORIGIN_FRAME_MULTIBOARD = ConvertOriginFrameType(25)"#, r#"@patch UjAPI 1.0.17.73"#),
-    (r#"ORIGIN_FRAME_PEON_BAR"#, r#"constant originframetype ORIGIN_FRAME_PEON_BAR = ConvertOriginFrameType(33)"#, r#"@patch UjAPI 1.0.17.73"#),
+    (r#"ORIGIN_FRAME_PEON_BAR"#, r#"constant originframetype ORIGIN_FRAME_PEON_BAR = ConvertOriginFrameType(33)"#, r#"## jvm
+@patch UjAPI 1.0.17.73
+@patch jvm 0.1"#),
     (r#"ORIGIN_FRAME_PLAYER_MESSAGE"#, r#"constant originframetype ORIGIN_FRAME_PLAYER_MESSAGE = ConvertOriginFrameType(34)"#, r#"@patch UjAPI 1.0.17.73"#),
     (r#"ORIGIN_FRAME_PORTRAIT"#, r#"constant originframetype ORIGIN_FRAME_PORTRAIT = ConvertOriginFrameType(16)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"ORIGIN_FRAME_PORTRAIT_HP_TEXT"#, r#"constant originframetype ORIGIN_FRAME_PORTRAIT_HP_TEXT = ConvertOriginFrameType(19)"#, r#"@patch Blizzard 1.32.0.14481"#),
     (r#"ORIGIN_FRAME_PORTRAIT_MANA_TEXT"#, r#"constant originframetype ORIGIN_FRAME_PORTRAIT_MANA_TEXT = ConvertOriginFrameType(20)"#, r#"@patch Blizzard 1.32.0.14481"#),
     (r#"ORIGIN_FRAME_PORTRAIT_TEXT"#, r#"constant originframetype ORIGIN_FRAME_PORTRAIT_TEXT = ConvertOriginFrameType(19)"#, r#"@patch UjAPI 1.0.17.73"#),
-    (r#"ORIGIN_FRAME_RESOURCE_BAR"#, r#"constant originframetype ORIGIN_FRAME_RESOURCE_BAR = ConvertOriginFrameType(28)"#, r#"@patch UjAPI 1.0.17.73"#),
+    (r#"ORIGIN_FRAME_RESOURCE_BAR"#, r#"constant originframetype ORIGIN_FRAME_RESOURCE_BAR = ConvertOriginFrameType(28)"#, r#"## jvm
+@patch UjAPI 1.0.17.73
+@patch jvm 0.1"#),
     (r#"ORIGIN_FRAME_RESOURCE_BAR_TEXT"#, r#"constant originframetype ORIGIN_FRAME_RESOURCE_BAR_TEXT = ConvertOriginFrameType(30)"#, r#"@patch UjAPI 1.0.17.73"#),
     (r#"ORIGIN_FRAME_RESOURCE_BAR_TEXTURE"#, r#"constant originframetype ORIGIN_FRAME_RESOURCE_BAR_TEXTURE = ConvertOriginFrameType(29)"#, r#"@patch UjAPI 1.0.17.73"#),
     (r#"ORIGIN_FRAME_SIMPLE_TOP"#, r#"constant originframetype ORIGIN_FRAME_SIMPLE_TOP = ConvertOriginFrameType(57)"#, r#"This frame contains all CSimpleRegions/CSimpleFrames.
 @patch UjAPI 1.1.4.167"#),
     (r#"ORIGIN_FRAME_SIMPLE_UI_PARENT"#, r#"constant originframetype ORIGIN_FRAME_SIMPLE_UI_PARENT = ConvertOriginFrameType(18)"#, r#"@patch Blizzard 1.32.0.14481"#),
     (r#"ORIGIN_FRAME_SYSTEM_BUTTON"#, r#"constant originframetype ORIGIN_FRAME_SYSTEM_BUTTON = ConvertOriginFrameType(10)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
-    (r#"ORIGIN_FRAME_TIME_OF_DAY_INDICATOR"#, r#"constant originframetype ORIGIN_FRAME_TIME_OF_DAY_INDICATOR = ConvertOriginFrameType(23)"#, r#"@patch UjAPI 1.0.17.73"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
+    (r#"ORIGIN_FRAME_TIME_OF_DAY_INDICATOR"#, r#"constant originframetype ORIGIN_FRAME_TIME_OF_DAY_INDICATOR = ConvertOriginFrameType(23)"#, r#"## jvm
+@patch UjAPI 1.0.17.73
+@patch jvm 0.1"#),
     (r#"ORIGIN_FRAME_TOOLTIP"#, r#"constant originframetype ORIGIN_FRAME_TOOLTIP = ConvertOriginFrameType(11)"#, r#"## UjAPI
 @patch Blizzard 1.31.0.11889
 @patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
@@ -20309,11 +20419,18 @@ endfunction
     (r#"ORIGIN_FRAME_UNIT_PANEL_BUFF_BAR"#, r#"constant originframetype ORIGIN_FRAME_UNIT_PANEL_BUFF_BAR = ConvertOriginFrameType(21)"#, r#"@patch Blizzard 1.32.0.14481"#),
     (r#"ORIGIN_FRAME_UNIT_PANEL_BUFF_BAR_LABEL"#, r#"constant originframetype ORIGIN_FRAME_UNIT_PANEL_BUFF_BAR_LABEL = ConvertOriginFrameType(22)"#, r#"@patch Blizzard 1.32.0.14481"#),
     (r#"ORIGIN_FRAME_UNIT_TIP"#, r#"constant originframetype ORIGIN_FRAME_UNIT_TIP = ConvertOriginFrameType(45)"#, r#"@patch UjAPI 1.0.22.88"#),
-    (r#"ORIGIN_FRAME_UPPERBUTTON_BAR"#, r#"constant originframetype ORIGIN_FRAME_UPPERBUTTON_BAR = ConvertOriginFrameType(31)"#, r#"@patch UjAPI 1.0.17.73"#),
-    (r#"ORIGIN_FRAME_UPPERBUTTON_BAR_BUTTON"#, r#"constant originframetype ORIGIN_FRAME_UPPERBUTTON_BAR_BUTTON = ConvertOriginFrameType(32)"#, r#"@patch UjAPI 1.0.17.73"#),
+    (r#"ORIGIN_FRAME_UPPERBUTTON_BAR"#, r#"constant originframetype ORIGIN_FRAME_UPPERBUTTON_BAR = ConvertOriginFrameType(31)"#, r#"## jvm
+@patch UjAPI 1.0.17.73
+@patch jvm 0.1"#),
+    (r#"ORIGIN_FRAME_UPPERBUTTON_BAR_BUTTON"#, r#"constant originframetype ORIGIN_FRAME_UPPERBUTTON_BAR_BUTTON = ConvertOriginFrameType(32)"#, r#"## jvm
+@patch UjAPI 1.0.17.73
+@patch jvm 0.1"#),
     (r#"ORIGIN_FRAME_WORLD_FRAME"#, r#"constant originframetype ORIGIN_FRAME_WORLD_FRAME = ConvertOriginFrameType(17)"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"OSKEY_0"#, r#"constant oskeytype OSKEY_0 = ConvertOsKeyType($30)"#, r#"## UjAPI
 @patch Blizzard 1.31.0.11889
 @patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
@@ -33073,14 +33190,20 @@ Frame children under Frame parents and SimpleFrame children under SimpleFrame
 parents.
 
 ## UjAPI
+
+## jvm
 @note Load required TOC files during map initialization, but create, move, resize, show, hide or reparent custom frames at elapsed game time `0.00` or later. Frame manipulation during blocking map initialization can produce incorrect results.
 @bug (Fixed in v3.0.0.24268) wrong type, should be `extends agent` instead.
 @bug Custom UI frames are not reliably preserved by save/load. Rebuild them after `EVENT_GAME_LOADED` and do not reuse cached framehandles from before the load.
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"framepointtype"#, r#"type framepointtype extends handle"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"framestate"#, r#"type framestate extends flagtype"#, r#"@patch UjAPI 1.1.10.190"#),
     (r#"gamecache"#, r#"type gamecache extends agent"#, r#"Gamecaches are designed for transferring data between maps in a campaign, by
 storing data on the hard disk. In multi-player games however, the data is never
@@ -33231,8 +33354,11 @@ type movetype extends flagtype
     (r#"multiboarditem"#, r#"type multiboarditem extends agent"#, r#"@patch Blizzard 1.07"#),
     (r#"orderhandle"#, r#"type orderhandle extends agent"#, r#"@patch UjAPI 1.1.7.171"#),
     (r#"originframetype"#, r#"type originframetype extends handle"#, r#"## UjAPI
+
+## jvm
 @patch Blizzard 1.31.0.11889
-@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),
+@patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@patch jvm 0.1"#),
     (r#"oskeytype"#, r#"type oskeytype extends handle"#, r#"## UjAPI
 @patch Blizzard 1.31.0.11889
 @patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)"#),

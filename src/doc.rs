@@ -84,7 +84,7 @@ pub struct Doc {
 
 impl Doc {
     /// Its `@patch`es: whose version it came with, and it (`@patch
-    /// Blizzard 1.29.2`, `@patch UjAPI 1.0.12.57`, `@patch jass-vm 0.1`;
+    /// Blizzard 1.29.2`, `@patch UjAPI 1.0.12.57`, `@patch jvm 0.1`;
     /// what follows a note). One with a version alone is skipped: whose
     /// isn't said.
     pub fn patches(&self) -> Vec<(&str, &str)> {
