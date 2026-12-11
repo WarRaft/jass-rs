@@ -97,10 +97,18 @@ pub struct Game {
 
 impl World for Game {
     fn effect(&self, name: &str) -> Option<Effect> {
-        self.effects.get(name).copied()
+        let e = self.effects.get(name).copied();
+        if e.is_none() {
+            crate::declarations::missed(name);
+        }
+        e
     }
     fn global_set(&self, name: &str) -> Option<bool> {
-        self.globals.get(name).copied()
+        let g = self.globals.get(name).copied();
+        if g.is_none() {
+            crate::declarations::missed(name);
+        }
+        g
     }
 }
 

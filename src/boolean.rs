@@ -62,12 +62,12 @@ fn boolean(e: &Expr, scope: &Scope, file: &File) -> bool {
             let t = scope.types.get(v.as_str()).copied().or_else(|| file.types.get(v.as_str()).copied());
             match t {
                 Some(t) => t == "boolean",
-                None => crate::fix::game_types().get(v).is_some_and(|t| t == "boolean"),
+                None => crate::fix::game_type(v).is_some_and(|t| t == "boolean"),
             }
         }
         ExprKind::Call(n, _) => match file.returns.get(n.as_str()) {
             Some(r) => *r == Some("boolean"),
-            None => crate::fix::game_returns().get(n.as_str()).is_some_and(|t| t == "boolean"),
+            None => crate::fix::game_return(n).is_some_and(|t| t == "boolean"),
         },
         _ => false,
     }

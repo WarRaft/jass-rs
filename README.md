@@ -982,10 +982,12 @@ value (`unused-set`, `unused-local`).
 - **The game's** (`effect::game`): natives by their tags, Blizzard.j's
   functions by their code, globals set when constant, arrays or given a
   value; all from `declarations.rs`, **the site's base, not built in**:
-  whoever has it gives it while running (`declarations::set`, each
-  post's text made a doc comment's by `doc_of_post`: callouts made
-  jassdoc's tags); wc3-rs's editor downloads warraft.org's `GET
-  /api/declarations/all` and keeps it. What's made of it (`effect::game`,
+  whoever has it gives it while running, a part at a time
+  (`declarations::add`, each post's text made a doc comment's by
+  `doc_of_post`: callouts made jassdoc's tags; one given as none:
+  gone). A name looked up and not there is wanted
+  (`declarations::missed`, `take_wanted`): wc3-rs's server tells the
+  editor, which asks warraft.org for those and keeps them. What's made of it (`effect::game`,
   the globals' types) is made again when it's given again
   (`declarations::Made`, by its `generation`). Without it a game's native
   is `write`, as one its post says nothing of. Each one's post:

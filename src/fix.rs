@@ -852,7 +852,7 @@ fn ifs(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, p
 /// (real if either side is). `None` when not known.
 fn expr_type(e: &crate::ast::Expr, f: &crate::ast::FunctionDecl, stmts: &[(&crate::ast::Stmt, crate::effect::Scope)], types: &HashMap<String, String>, returns: &HashMap<String, Option<String>>) -> Option<String> {
     use crate::ast::{BinOp, ExprKind, UnaryOp};
-    let named = |v: &str| local_type(f, stmts, v).map(str::to_string).or_else(|| types.get(v).cloned()).or_else(|| game_types().get(v).cloned());
+    let named = |v: &str| local_type(f, stmts, v).map(str::to_string).or_else(|| types.get(v).cloned()).or_else(|| game_type(v));
     match &e.kind {
         ExprKind::IntLiteral(_) => Some("integer".into()),
         ExprKind::RealLiteral(_) => Some("real".into()),
@@ -861,7 +861,7 @@ fn expr_type(e: &crate::ast::Expr, f: &crate::ast::FunctionDecl, stmts: &[(&crat
         ExprKind::Var(v) | ExprKind::ArrayAccess(v, _) => named(v),
         ExprKind::Call(n, _) => match returns.get(n) {
             Some(r) => r.clone(),
-            None => game_returns().get(n.as_str()).cloned(),
+            None => game_return(n),
         },
         ExprKind::Unary(UnaryOp::Neg | UnaryOp::Plus, x) => expr_type(x, f, stmts, types, returns),
         ExprKind::Binary(a, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, b) => {
@@ -874,6 +874,25 @@ fn expr_type(e: &crate::ast::Expr, f: &crate::ast::FunctionDecl, stmts: &[(&crat
         }
         _ => None,
     }
+}
+
+/// A global's type, the game's (a name not in the base wanted:
+/// [`crate::declarations::missed`]).
+pub(crate) fn game_type(name: &str) -> Option<String> {
+    let t = game_types().get(name).cloned();
+    if t.is_none() {
+        crate::declarations::missed(name);
+    }
+    t
+}
+
+/// A native's or function's return type, the game's (none: `nothing`).
+pub(crate) fn game_return(name: &str) -> Option<String> {
+    let t = game_returns().get(name).cloned();
+    if t.is_none() {
+        crate::declarations::missed(name);
+    }
+    t
 }
 
 /// The game's globals' types, from the declarations given

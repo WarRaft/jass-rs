@@ -1,10 +1,11 @@
 //! The game's declarations: every native, function, type and global of
 //! the game's scripts a warraft.org post describes, its declaration, its
 //! doc comment's text (`crate::doc::parse`) and its post. Not built in:
-//! given while running ([`set`]), by whoever has it (wc3-rs: the editor
-//! downloads the site's `/api/declarations/all` and keeps it); without it
-//! the game's natives are only what its scripts declare (no `@pure`, no
-//! descriptions, no links).
+//! given while running, a part at a time ([`add`]), by whoever has them
+//! (wc3-rs: the editor asks the site for those wanted and keeps them).
+//! A name looked up and not found is wanted ([`missed`], [`take_wanted`]):
+//! the one who gives them asks for it. Without one, a game's name is only
+//! what its scripts declare (no `@pure`, no description, no link).
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -100,18 +101,49 @@ pub fn doc_of_post(text: &str) -> String {
     parts.join("\n")
 }
 
-/// The base from now on: `(name, declaration)` each, its text a doc
-/// comment's ([`doc_of_post`] of a post's).
-pub fn set(site: &str, all: impl IntoIterator<Item = (String, Declaration)>) {
+/// Declarations given: `(name, Some(declaration))` added or changed,
+/// `(name, None)` gone (its post no longer says it), each text a doc
+/// comment's ([`doc_of_post`] of a post's). What's made of the base is
+/// made again.
+pub fn add(site: &str, given: impl IntoIterator<Item = (String, Option<Declaration>)>) {
     let mut w = BASE.write().unwrap();
-    let generation = w.as_ref().map_or(0, |b| b.generation) + 1;
-    *w = Some(Arc::new(Base { site: site.trim_end_matches('/').to_string(), by_name: all.into_iter().collect(), generation }));
+    let old = w.get_or_insert_with(|| Arc::new(first()));
+    let mut by_name = old.by_name.clone();
+    for (name, d) in given {
+        match d {
+            Some(d) => by_name.insert(name, d),
+            None => by_name.remove(&name),
+        };
+    }
+    *w = Some(Arc::new(Base { site: site.trim_end_matches('/').to_string(), by_name, generation: old.generation + 1 }));
+}
+
+static WANTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// `name` looked up among the game's and not there: wanted, unless the
+/// base has it (as another kind of declaration).
+pub fn missed(name: &str) {
+    if current().by_name.contains_key(name) {
+        return;
+    }
+    let mut w = WANTED.lock().unwrap();
+    if !w.iter().any(|n| n == name) {
+        w.push(name.to_string());
+    }
+}
+
+/// The names wanted since the last call.
+pub fn take_wanted() -> Vec<String> {
+    std::mem::take(&mut *WANTED.lock().unwrap())
 }
 
 /// `name`'s post on the site: its address.
 pub fn post_url(name: &str) -> Option<String> {
     let b = current();
-    let d = b.by_name.get(name).filter(|d| !d.post.is_empty())?;
+    let Some(d) = b.by_name.get(name).filter(|d| !d.post.is_empty()) else {
+        missed(name);
+        return None;
+    };
     Some(format!("{}/post/{}", b.site, d.post))
 }
 
