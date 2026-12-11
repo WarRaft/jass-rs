@@ -10,7 +10,7 @@
 //! Zinc's tokens, the formatter's levels not theirs). The formatter's levels, the editor's folds and
 //! declarations' ends, and what a line break closes all come from here.
 
-use parser_rs::blocks::{Block, Close};
+use parser_rs::blocks::{Block, Builder, Close};
 use parser_rs::format::line_count;
 use parser_rs::{tokenize_lossy, Kw, TokenKind};
 
@@ -33,19 +33,19 @@ fn opens(kw: Kw) -> Option<(&'static str, &'static str)> {
     })
 }
 
-/// The opener `kw` closes.
-fn closes(kw: Kw) -> Option<&'static str> {
+/// The closer `kw` is.
+fn closer(kw: Kw) -> Option<&'static str> {
     Some(match kw {
-        Kw::EndFunction => "function",
-        Kw::EndGlobals => "globals",
-        Kw::EndIf => "if",
-        Kw::EndLoop => "loop",
-        Kw::EndLibrary => "library",
-        Kw::EndScope => "scope",
-        Kw::EndStruct => "struct",
-        Kw::EndInterface => "interface",
-        Kw::EndModule => "module",
-        Kw::EndMethod => "method",
+        Kw::EndFunction => "endfunction",
+        Kw::EndGlobals => "endglobals",
+        Kw::EndIf => "endif",
+        Kw::EndLoop => "endloop",
+        Kw::EndLibrary => "endlibrary",
+        Kw::EndScope => "endscope",
+        Kw::EndStruct => "endstruct",
+        Kw::EndInterface => "endinterface",
+        Kw::EndModule => "endmodule",
+        Kw::EndMethod => "endmethod",
         _ => return None,
     })
 }
@@ -65,14 +65,13 @@ fn directives(lang: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// The blocks of `src` read as `dialect`, in the order they open.
+/// The blocks of `src` read as `dialect`, in the order they open
+/// ([`parser_rs::blocks::Builder`]).
 pub fn blocks(src: &str, dialect: Dialect) -> Vec<Block> {
     let lexed = tokenize_lossy(src, dialect.spec());
     let past = line_count(src) + 1;
     let tokens: Vec<_> = lexed.tokens.iter().filter(|t| t.kind != TokenKind::Eof).collect();
-    let mut out: Vec<Block> = Vec::new();
-    // The open blocks, innermost last: their indexes in `out`.
-    let mut stack: Vec<usize> = Vec::new();
+    let mut b = Builder::new();
     let mut i = 0;
     while i < tokens.len() {
         let line = tokens[i].line;
@@ -83,58 +82,45 @@ pub fn blocks(src: &str, dialect: Dialect) -> Vec<Block> {
         let here = &tokens[start..i];
         if let Some(TokenKind::Embedded(e)) = here.first().map(|t| &t.kind) {
             let (opener, closer) = directives(e.lang);
-            let end = e.close.map(|c| c.start_line);
             let at = (e.open.start_line, e.open.start_col);
-            out.push(Block { opener, closer, line: at.0, col: at.1, head: at, parts: Vec::new(), end, until: end.unwrap_or(past), stop: e.close.map_or((past, 0), |c| (c.start_line, c.start_col)) });
+            b.open(opener, closer, at, at);
+            if let Some(c) = e.close {
+                b.close(closer, (c.start_line, c.start_col));
+            }
             // Past its closing directive.
-            let after = end.map_or(past, |e| e + 1);
+            let after = e.close.map_or(past, |c| c.start_line + 1);
             while i < tokens.len() && tokens[i].line < after {
                 i += 1;
             }
             continue;
         }
-        let words: Vec<Kw> = here
+        // The line's own word, after its modifiers, and the one after it.
+        let mut own = here
             .iter()
             .map_while(|t| match t.kind {
-                TokenKind::Keyword(k) => Some(k),
+                TokenKind::Keyword(k) => Some((k, (t.line, t.col))),
                 _ => None,
             })
-            .collect();
-        let mut own = words.iter().copied().skip_while(|k| is_modifier(*k));
-        let kw = own.next();
-        let after = own.next();
-        let Some(kw) = kw else { continue };
-        // The word's own token: its position.
-        let at = here.iter().find(|t| t.kind == TokenKind::Keyword(kw)).map_or((line, 1), |t| (t.line, t.col));
-        if let Some(opener) = closes(kw) {
-            // The innermost of it; those inside it, open, stop here.
-            if let Some(k) = stack.iter().rposition(|&b| out[b].opener == opener) {
-                for &b in &stack[k..] {
-                    out[b].until = line;
-                    out[b].stop = at;
-                }
-                out[stack[k]].end = Some(line);
-                stack.truncate(k);
+            .skip_while(|(k, _)| is_modifier(*k));
+        let Some((kw, at)) = own.next() else { continue };
+        let after = own.next().map(|(k, _)| k);
+        if let Some(c) = closer(kw) {
+            b.close(c, at);
+        } else if matches!(kw, Kw::Else | Kw::ElseIf) {
+            b.part("if", line);
+        } else if let Some((opener, closer)) = opens(kw) {
+            // What has no body opens nothing.
+            let body = match kw {
+                Kw::Function => after != Some(Kw::Interface),
+                Kw::Method => b.top().is_none_or(|t| t.opener != "interface"),
+                _ => true,
+            };
+            if body {
+                b.open(opener, closer, at, (line, here[0].col));
             }
-            continue;
-        }
-        if matches!(kw, Kw::Else | Kw::ElseIf) {
-            if let Some(&top) = stack.last().filter(|&&b| out[b].opener == "if") {
-                out[top].parts.push(line);
-            }
-            continue;
-        }
-        let body = match kw {
-            Kw::Function => after != Some(Kw::Interface),
-            Kw::Method => stack.last().is_none_or(|&b| out[b].opener != "interface"),
-            _ => true,
-        };
-        if let Some((opener, closer)) = opens(kw).filter(|_| body) {
-            stack.push(out.len());
-            out.push(Block { opener, closer, line, col: at.1, head: (line, here[0].col), parts: Vec::new(), end: None, until: past, stop: (past, 0) });
         }
     }
-    out
+    b.finish(past)
 }
 
 /// cJass's `{ }` blocks of `src` ([`parser_rs::blocks::brackets`]): by
@@ -156,10 +142,10 @@ pub fn close_after(src: &str, dialect: Dialect, line: usize) -> Option<Close> {
     let all = blocks(src, dialect);
     let closer = parser_rs::blocks::to_close(&all, line).map(|b| b.closer);
     let lexed = tokenize_lossy(src, dialect.spec());
-    let here: Vec<_> = lexed.tokens.iter().filter(|t| t.line == line && t.kind != TokenKind::Eof).collect();
-    let first = here.iter().map(|t| &t.kind).find(|k| !matches!(k, TokenKind::Keyword(m) if is_modifier(*m)));
-    let wants_then = matches!(first, Some(TokenKind::Keyword(Kw::If | Kw::ElseIf))) && here.len() > 1 && !here.iter().any(|t| t.kind == TokenKind::Keyword(Kw::Then));
-    let insert = wants_then.then(|| here.last().map(|t| (t.end_col, " then"))).flatten();
+    let here = parser_rs::blocks::line_tokens(&lexed.tokens, line);
+    // After its modifiers (`static if`).
+    let own = here.iter().position(|t| !matches!(t.kind, TokenKind::Keyword(m) if is_modifier(m))).unwrap_or(here.len());
+    let insert = parser_rs::blocks::lacking(&here[own..], &[Kw::If, Kw::ElseIf], Kw::Then, " then");
     (closer.is_some() || insert.is_some()).then_some(Close { closer, insert })
 }
 
