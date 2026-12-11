@@ -1,7 +1,8 @@
 use super::*;
 
 fn close(src: &str, line: usize) -> Option<Close> {
-    close_after(src, Dialect::VJass, line)
+    let text = src.lines().nth(line - 1).unwrap_or("");
+    close_after(&blocks(src, Dialect::VJass), text, Dialect::VJass, line)
 }
 
 #[test]

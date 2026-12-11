@@ -138,10 +138,12 @@ pub fn braces(src: &str) -> Vec<Block> {
 /// ([`parser_rs::blocks::to_close`]): its left-open opener's closer, and
 /// the `then` an `if` / `elseif` lacks, after its last token. `elseif x`
 /// closes nothing, but gets its `then`.
-pub fn close_after(src: &str, dialect: Dialect, line: usize) -> Option<Close> {
-    let all = blocks(src, dialect);
-    let closer = parser_rs::blocks::to_close(&all, line).map(|b| b.closer);
-    let lexed = tokenize_lossy(src, dialect.spec());
+///
+/// `blocks` are the file's ([`blocks`], worked out once a version), `text`
+/// is line `line`'s own: only it is lexed.
+pub fn close_after(blocks: &[Block], text: &str, dialect: Dialect, line: usize) -> Option<Close> {
+    let closer = parser_rs::blocks::to_close(blocks, line).map(|b| b.closer);
+    let lexed = parser_rs::lexer::tokenize_lossy_at(text, dialect.spec(), line);
     let here = parser_rs::blocks::line_tokens(&lexed.tokens, line);
     // After its modifiers (`static if`).
     let own = here.iter().position(|t| !matches!(t.kind, TokenKind::Keyword(m) if is_modifier(m))).unwrap_or(here.len());
