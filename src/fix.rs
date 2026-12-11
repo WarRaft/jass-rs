@@ -239,7 +239,8 @@ pub fn remove(src: &str, dialect: Dialect, globals: &std::collections::HashSet<S
     let text = Text::new(src);
     let lexed = tokenize_lossy(src, dialect.spec());
     let toks: Vec<&Token> = lexed.tokens.iter().filter(|t| !matches!(t.kind, TokenKind::Eof)).collect();
-    let world = Code::new(&program, Some(src), game());
+    let game = game();
+    let world = Code::new(&program, Some(src), &*game);
     let scope = Scope::default();
     let line_chars = |from: usize, to: usize| -> Vec<usize> { (text.at(from, 1)..text.at(to + 1, 1)).collect() };
     let (mut chars, mut ng, mut nf) = (Vec::new(), 0, 0);
@@ -583,7 +584,8 @@ fn dead(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, 
     if found.is_empty() {
         return Vec::new();
     }
-    let world = Code::new(program, Some(src), game());
+    let game = game();
+    let world = Code::new(program, Some(src), &*game);
     let mut out = Vec::new();
     for f in &found {
         // The function's tokens: from its line to its end.
@@ -744,7 +746,8 @@ fn ifs(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, p
     if found.is_empty() {
         return Vec::new();
     }
-    let world = Code::new(program, Some(src), game());
+    let game = game();
+    let world = Code::new(program, Some(src), &*game);
     // The file's globals' and functions' types (the game's after).
     let mut types: HashMap<String, String> = HashMap::new();
     let mut returns: HashMap<String, Option<String>> = HashMap::new();
@@ -873,12 +876,14 @@ fn expr_type(e: &crate::ast::Expr, f: &crate::ast::FunctionDecl, stmts: &[(&crat
     }
 }
 
-/// The game's globals' types, from [`crate::declarations::DECLARATIONS`].
-pub(crate) fn game_types() -> &'static HashMap<String, String> {
-    static T: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
-    T.get_or_init(|| {
+/// The game's globals' types, from the declarations given
+/// ([`crate::declarations`]).
+pub(crate) fn game_types() -> std::sync::Arc<HashMap<String, String>> {
+    static T: crate::declarations::Made<HashMap<String, String>> = crate::declarations::Made::new();
+    T.get(|base| {
         let mut m = HashMap::new();
-        for (name, decl, _) in crate::declarations::DECLARATIONS {
+        for (name, d) in &base.by_name {
+            let decl = &d.declaration;
             let w: Vec<&str> = decl.split_whitespace().collect();
             if w.iter().any(|x| matches!(*x, "native" | "function" | "type")) {
                 continue;
@@ -893,17 +898,18 @@ pub(crate) fn game_types() -> &'static HashMap<String, String> {
 }
 
 /// The game's natives' and functions' return types (none: `nothing`).
-pub(crate) fn game_returns() -> &'static HashMap<&'static str, String> {
-    static R: std::sync::OnceLock<HashMap<&'static str, String>> = std::sync::OnceLock::new();
-    R.get_or_init(|| {
+pub(crate) fn game_returns() -> std::sync::Arc<HashMap<String, String>> {
+    static R: crate::declarations::Made<HashMap<String, String>> = crate::declarations::Made::new();
+    R.get(|base| {
         let mut m = HashMap::new();
-        for (name, decl, _) in crate::declarations::DECLARATIONS {
+        for (name, d) in &base.by_name {
+            let decl = &d.declaration;
             let w: Vec<&str> = decl.split_whitespace().collect();
             if let Some(i) = w.iter().position(|x| *x == "returns")
                 && let Some(t) = w.get(i + 1)
                 && *t != "nothing"
             {
-                m.insert(*name, t.to_string());
+                m.insert(name.clone(), t.to_string());
             }
         }
         m

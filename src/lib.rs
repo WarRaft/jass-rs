@@ -17,7 +17,6 @@ pub mod lexer;
 pub mod lint;
 pub mod names;
 pub mod parser;
-pub mod platform;
 pub mod printer;
 pub mod query;
 pub mod semantic;

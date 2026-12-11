@@ -17,8 +17,8 @@ source with it).
   inlined, empty ones dropped with their calls, for the names the project
   chooses), `execute.rs` (`ExecuteFunc`'s name worked out as the map is
   built: a literal, `+` of them, constants and locals set once of them;
-  `dynamic-execute-func` where it can't be), `declarations.rs` (the site's base, made by
-  `declarations.sh`), `array_struct.rs`, `string_hash.rs`,
+  `dynamic-execute-func` where it can't be), `declarations.rs` (the site's base, given
+  while running), `array_struct.rs`, `string_hash.rs`,
   `query.rs`, `html.rs`, `printer.rs`, `main.rs`.
 - **Build / test:** `cargo test`; `UPDATE_SNAPSHOTS=1 cargo test --test
   html_snapshot`.
@@ -808,12 +808,6 @@ The description runs to the first line starting with a tag; a tag's text
 runs to the next tag. jassdoc's tags: `@param name text`, `@note`, `@bug`,
 `@patch`, `@async`, `@pure`, `@event`; any other is kept with its text.
 
-A platform's own declarations (`platform::script`): every declaration
-of the base (`declarations.rs`) with a `@patch` of that platform, as a
-script (types each after its parent, natives, then a `globals` block),
-those the game already has left out: jvm's (wc3-run's) for a project
-built for it (wc3-rs `[build] script=jvm`).
-
 ### What an argument means
 
 Written in its `@param`, the rest of the text staying its description:
@@ -956,7 +950,7 @@ all of them, and the fixes that read the program (`empty-if`,
   between integers (a real may be NaN), `not X` becomes `X`; anything
   else gets `not (` `)` around it, never De Morgan (`and` binds looser
   than `or`). Types: literals, locals, parameters, the file's globals
-  and functions, the game's (`DECLARATIONS`); not known, `not (...)`.
+  and functions, the game's (`declarations::current`); not known, `not (...)`.
   The proof reads the fixed program against the old one turned round
   the same way (`render_inv`).
 
@@ -987,9 +981,13 @@ value (`unused-set`, `unused-local`).
   outside the array and the game crashes. Any other index is `write`.
 - **The game's** (`effect::game`): natives by their tags, Blizzard.j's
   functions by their code, globals set when constant, arrays or given a
-  value; all from `declarations.rs`, **the site's base built in**:
-  `declarations.sh` downloads every declaration with its post
-  (`GET /api/declarations/all` of warraft.org) and writes it as Rust
-  (callouts made jassdoc's tags), so nothing needs the network, and
-  each one's post (`POSTS`, `post_url(name)`: `<site>/post/<id>`, for a
-  link to its comments). Run it, then commit.
+  value; all from `declarations.rs`, **the site's base, not built in**:
+  whoever has it gives it while running (`declarations::set`, each
+  post's text made a doc comment's by `doc_of_post`: callouts made
+  jassdoc's tags); wc3-rs's editor downloads warraft.org's `GET
+  /api/declarations/all` and keeps it. What's made of it (`effect::game`,
+  the globals' types) is made again when it's given again
+  (`declarations::Made`, by its `generation`). Without it a game's native
+  is `write`, as one its post says nothing of. Each one's post:
+  `post_url(name)` (`<site>/post/<id>`, a link to its comments). Tests
+  have a few of the site's (`declarations.fixture.rs`).

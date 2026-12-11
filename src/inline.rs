@@ -106,7 +106,8 @@ pub fn removable_calls(program: &Program, src: &str, dialect: Dialect, names: &H
 
 /// Those calls: each name and line.
 fn droppable_calls(program: &Program, src: &str, dialect: Dialect, names: &HashSet<String>) -> Vec<(String, usize)> {
-    let world = Code::new(program, Some(src), game());
+    let game = game();
+    let world = Code::new(program, Some(src), &*game);
     let lexed = tokenize_lossy(src, dialect.spec());
     let commented: HashSet<usize> = lexed.comments.iter().flat_map(|c| c.start_line..=c.end_line).collect();
     let mut out = Vec::new();

@@ -10,7 +10,6 @@
 //! ([`crate::declarations`]), the map's from its own code.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
 
 use crate::ast::{BinOp, Expr, ExprKind, FunctionDecl, Stmt, TopLevel};
 use crate::doc::Doc;
@@ -105,13 +104,15 @@ impl World for Game {
     }
 }
 
-/// The game's, read once from [`crate::declarations::DECLARATIONS`].
-pub fn game() -> &'static Game {
-    static GAME: OnceLock<Game> = OnceLock::new();
-    GAME.get_or_init(|| {
+/// The game's, from the declarations given ([`crate::declarations`]):
+/// made again when they change.
+pub fn game() -> std::sync::Arc<Game> {
+    static GAME: crate::declarations::Made<Game> = crate::declarations::Made::new();
+    GAME.get(|base| {
         let mut game = Game { effects: HashMap::new(), globals: HashMap::new() };
         let mut functions = Vec::new();
-        for (name, decl, text) in crate::declarations::DECLARATIONS {
+        for (name, d) in &base.by_name {
+            let (decl, text) = (&d.declaration, &d.text);
             let words: Vec<&str> = decl.split_whitespace().collect();
             let kind = words.iter().find(|w| matches!(**w, "native" | "function" | "type")).copied();
             match kind {

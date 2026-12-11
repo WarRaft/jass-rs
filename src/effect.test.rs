@@ -2,7 +2,7 @@ use super::*;
 
 fn effects(src: &str) -> HashMap<String, Effect> {
     let p = crate::parse_with(src, crate::Dialect::Strict).unwrap();
-    Code::new(&p, Some(src), game()).effects
+    Code::new(&p, Some(src), &*game()).effects
 }
 
 #[test]
