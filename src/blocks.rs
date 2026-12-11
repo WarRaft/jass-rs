@@ -6,10 +6,11 @@
 //! `constant`, `stub`, `debug`) don't matter. What has no body opens
 //! nothing: `function interface`, a method of an interface. vJASS's
 //! `//! zinc`, `//! textmacro`, `//! novjass`, `//! inject` are blocks of
-//! their directives. The formatter's levels, the editor's folds and
+//! their directives. cJass's `{ }` are blocks too ([`braces`], by
+//! Zinc's tokens, the formatter's levels not theirs). The formatter's levels, the editor's folds and
 //! declarations' ends, and what a line break closes all come from here.
 
-use parser_rs::blocks::Block;
+use parser_rs::blocks::{Block, Close};
 use parser_rs::format::line_count;
 use parser_rs::{tokenize_lossy, Kw, TokenKind};
 
@@ -83,7 +84,8 @@ pub fn blocks(src: &str, dialect: Dialect) -> Vec<Block> {
         if let Some(TokenKind::Embedded(e)) = here.first().map(|t| &t.kind) {
             let (opener, closer) = directives(e.lang);
             let end = e.close.map(|c| c.start_line);
-            out.push(Block { opener, closer, line: e.open.start_line, parts: Vec::new(), end, until: end.unwrap_or(past) });
+            let at = (e.open.start_line, e.open.start_col);
+            out.push(Block { opener, closer, line: at.0, col: at.1, head: at, parts: Vec::new(), end, until: end.unwrap_or(past) });
             // Past its closing directive.
             let after = end.map_or(past, |e| e + 1);
             while i < tokens.len() && tokens[i].line < after {
@@ -102,6 +104,8 @@ pub fn blocks(src: &str, dialect: Dialect) -> Vec<Block> {
         let kw = own.next();
         let after = own.next();
         let Some(kw) = kw else { continue };
+        // The word's own token: its position.
+        let at = here.iter().find(|t| t.kind == TokenKind::Keyword(kw)).map_or((line, 1), |t| (t.line, t.col));
         if let Some(opener) = closes(kw) {
             // The innermost of it; those inside it, open, stop here.
             if let Some(k) = stack.iter().rposition(|&b| out[b].opener == opener) {
@@ -127,32 +131,34 @@ pub fn blocks(src: &str, dialect: Dialect) -> Vec<Block> {
         };
         if let Some((opener, closer)) = opens(kw).filter(|_| body) {
             stack.push(out.len());
-            out.push(Block { opener, closer, line, parts: Vec::new(), end: None, until: past });
+            out.push(Block { opener, closer, line, col: at.1, head: (line, here[0].col), parts: Vec::new(), end: None, until: past });
         }
     }
     out
 }
 
-/// What a line broken after line `line` of `src` closes: the closer's
-/// text, and whether the opener's line lacks its `then` (an `if`'s,
-/// `elseif`'s), with the column (1-based, codepoints) after its last
-/// token to put it at. `elseif x` closes nothing, but gets its `then`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Close {
-    pub closer: Option<&'static str>,
-    pub then_at: Option<usize>,
+/// cJass's `{ }` blocks of `src` ([`parser_rs::blocks::brackets`]): by
+/// Zinc's tokens (strings, rawcodes, comments as JASS's); none without a `{`.
+pub fn braces(src: &str) -> Vec<Block> {
+    if !src.contains('{') {
+        return Vec::new();
+    }
+    parser_rs::blocks::brackets(&tokenize_lossy(src, &zinc_rs::lexer::SPEC).tokens)
 }
 
+/// What a line broken after line `line` of `src` closes
+/// ([`parser_rs::blocks::to_close`]): its left-open opener's closer, and
+/// the `then` an `if` / `elseif` lacks, after its last token. `elseif x`
+/// closes nothing, but gets its `then`.
 pub fn close_after(src: &str, dialect: Dialect, line: usize) -> Option<Close> {
     let all = blocks(src, dialect);
     let closer = parser_rs::blocks::to_close(&all, line).map(|b| b.closer);
-    // `if` / `elseif` / `static if` without `then`: the line's tokens.
     let lexed = tokenize_lossy(src, dialect.spec());
     let here: Vec<_> = lexed.tokens.iter().filter(|t| t.line == line && t.kind != TokenKind::Eof).collect();
     let first = here.iter().map(|t| &t.kind).find(|k| !matches!(k, TokenKind::Keyword(m) if is_modifier(*m)));
     let wants_then = matches!(first, Some(TokenKind::Keyword(Kw::If | Kw::ElseIf))) && here.len() > 1 && !here.iter().any(|t| t.kind == TokenKind::Keyword(Kw::Then));
-    let then_at = wants_then.then(|| here.last().map(|t| t.end_col)).flatten();
-    (closer.is_some() || then_at.is_some()).then_some(Close { closer, then_at })
+    let insert = wants_then.then(|| here.last().map(|t| (t.end_col, " then"))).flatten();
+    (closer.is_some() || insert.is_some()).then_some(Close { closer, insert })
 }
 
 #[cfg(test)]

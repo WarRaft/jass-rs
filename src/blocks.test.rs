@@ -16,10 +16,10 @@ fn blocks_by_their_words() {
 fn a_line_break_closes_what_is_left_open() {
     // `loop` typed in a function.
     let src = "function F takes nothing returns nothing\n    loop\n    \nendfunction\n";
-    assert_eq!(close(src, 2), Some(Close { closer: Some("endloop"), then_at: None }));
+    assert_eq!(close(src, 2), Some(Close { closer: Some("endloop"), insert: None }));
     // `if` without `then`: both.
     let src = "function F takes nothing returns nothing\n    if true\n    \nendfunction\n";
-    assert_eq!(close(src, 2), Some(Close { closer: Some("endif"), then_at: Some(12) }));
+    assert_eq!(close(src, 2), Some(Close { closer: Some("endif"), insert: Some((12, " then")) }));
     // `if ... then` open.
     let src = "function F takes nothing returns nothing\n    if true then\n    \nendfunction\n";
     assert_eq!(close(src, 2).and_then(|c| c.closer), Some("endif"));
@@ -31,7 +31,7 @@ fn a_line_break_closes_what_is_left_open() {
     assert_eq!(close(src, 3).and_then(|c| c.closer), Some("endif"));
     // `elseif` without `then`: its `then`, no closer.
     let src = "function F takes nothing returns nothing\n    if a then\n    elseif b\n    \n    endif\nendfunction\n";
-    assert_eq!(close(src, 3), Some(Close { closer: None, then_at: Some(13) }));
+    assert_eq!(close(src, 3), Some(Close { closer: None, insert: Some((13, " then")) }));
     // A function, globals, a struct and its method, a directive.
     assert_eq!(close("function F takes nothing returns nothing\n", 1).and_then(|c| c.closer), Some("endfunction"));
     assert_eq!(close("globals\n", 1).and_then(|c| c.closer), Some("endglobals"));
@@ -40,4 +40,11 @@ fn a_line_break_closes_what_is_left_open() {
     // What has no body: nothing.
     assert_eq!(close("function interface F takes nothing returns nothing\n", 1), None);
     assert_eq!(close("interface I\n    method m takes nothing returns nothing\n    \nendinterface\n", 2), None);
+}
+
+#[test]
+fn cjass_braces() {
+    let b = braces("void f() {\n    s = \"{\"\n}\n");
+    assert_eq!(b.iter().map(|b| (b.line, b.end)).collect::<Vec<_>>(), [(1, Some(3))]);
+    assert!(braces("function F takes nothing returns nothing\n").is_empty());
 }
