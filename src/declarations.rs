@@ -3546,9 +3546,13 @@ endfunction
 It does not affect the cursor controls in any way.
 The cursor visibility will be enabled again, when you hover over any UI element
 like the toolbar at the top or a multiboard.
+
+## jvm
 @param enable true to show, false to hide cursor.
 @patch Blizzard 1.31.0.11889
-@effect write"#),
+@effect write
+@note Shows or hides the UI's cursor as the game's `EnableUserControl` does; kept by save/load (put on the loaded game's UI again). The game may show or hide it after itself: a cinematic, `EnableUserControl`. In cinematic mode 1.26 draws no cursor even over a dialog's buttons: show it so.
+@patch jvm 0.1"#),
     (r#"BlzEnableSelections"#, r#"native BlzEnableSelections takes boolean enableSelection, boolean enableSelectionCircle returns nothing"#, r#"Controls selection settings globally: enables/disables selection of units, and visibility of selection circles.
 @param enableSelection true to enable, false to disable selection.
 @param enableSelectionCircle true to show, false to hide selection circles on units and doodads.
@@ -4040,6 +4044,7 @@ Example: `BlzGetFrameByName("SimpleHeroLevelBar", 0)`.
 @note The first time a frame enters the map script it takes a handle ID. Never acquire this handle for the first time inside a `GetLocalPlayer()` block. Acquire and cache it for all players first.
 @patch Blizzard 1.31.0.11889
 @effect read
+@note The `framehandle` is jvm's, not a game handle: safe inside a `GetLocalPlayer()` block; its number comes from the name and context, the same for every player. A Frame (CFrame) is looked for first, then a SimpleFrame; a name found by neither gives `null`.
 @patch jvm 0.1"#),
     (r#"BlzGetHUDScale"#, r#"native BlzGetHUDScale takes nothing returns real"#, r#"@patch Blizzard 3.0.1.24360
 @effect read"#),
@@ -4210,6 +4215,8 @@ Here is a basic example that creates a custom timerdialog window:
 @note Some default frames are created only after local UI activity. Quest dialog frames appear after opening the quest dialog, chat frames only exist in multiplayer, and portrait text appears after selecting a unit. Avoid these frames or force their creation for all players before acquiring their handles.
 @patch Blizzard 1.31.0.11889
 @effect read
+@note The `framehandle` is jvm's, not a game handle: an origin frame may be acquired for the first time inside a `GetLocalPlayer()` block, and the same frame has the same number for every player. Changes made through it survive save/load (put on the loaded game's UI again).
+@note Besides Reforged's kinds, UjAPI's from 23 on: `ORIGIN_FRAME_TIME_OF_DAY_INDICATOR`, `INFO_BAR`, `COMMAND_BAR`, `RESOURCE_BAR`, `UPPERBUTTON_BAR`, `UPPERBUTTON_BAR_BUTTON`, `PEON_BAR`. A kind it doesn't know gives `null`.
 @patch jvm 0.1"#),
     (r#"BlzGetPlayerTownHallCount"#, r#"native BlzGetPlayerTownHallCount takes player whichPlayer returns integer"#, r#"Returns total count of player's town hall buildings of any race
 by counting town hall tech tree dependency equivalents `'TWN1'` through `'TWN9'`
@@ -33197,6 +33204,8 @@ parents.
 @bug Custom UI frames are not reliably preserved by save/load. Rebuild them after `EVENT_GAME_LOADED` and do not reuse cached framehandles from before the load.
 @patch Blizzard 1.31.0.11889
 @patch UjAPI 1.0.1.9 or earlier (named in no changelog: its first releases)
+@note Not one of the game's handles: a number of jvm's own below the game's handle ids, never counted or synced. A frame may be acquired and changed inside a `GetLocalPlayer()` block: no handle id shifts. Its number is what the frame is (an origin frame's kind and index, a named frame's name and context), the same for every player whatever each asked for first.
+@note Kept by save/load: what the script did to a frame (its points, size, visibility) is saved with the game and put on the loaded game's UI again; framehandles cached before the load stay valid.
 @patch jvm 0.1"#),
     (r#"framepointtype"#, r#"type framepointtype extends handle"#, r#"## UjAPI
 

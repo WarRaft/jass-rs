@@ -808,6 +808,12 @@ The description runs to the first line starting with a tag; a tag's text
 runs to the next tag. jassdoc's tags: `@param name text`, `@note`, `@bug`,
 `@patch`, `@async`, `@pure`, `@event`; any other is kept with its text.
 
+A platform's own declarations (`platform::script`): every declaration
+of the base (`declarations.rs`) with a `@patch` of that platform, as a
+script (types each after its parent, natives, then a `globals` block),
+those the game already has left out: jvm's (wc3-run's) for a project
+built for it (wc3-rs `[build] script=jvm`).
+
 ### What an argument means
 
 Written in its `@param`, the rest of the text staying its description:
