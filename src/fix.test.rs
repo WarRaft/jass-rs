@@ -359,20 +359,24 @@ fn doubled_parentheses_go_one_pair_at_a_time() {
     assert_eq!(fixed.text, "function F takes boolean a, boolean b returns boolean\n    if a == b then\n        return not (a and b)\n    endif\n    return false\nendfunction\n");
 }
 
-/// Only `operator-call` made (and the parentheses it leaves taken off).
-fn operator(src: &str, outside: &[Operator]) -> String {
-    fix_with(src, Dialect::JassVm, |k| k.name == "operator-call" || k.name == "redundant-parentheses", outside).text
+/// Only `wrapper-call` made (and the parentheses it leaves taken off).
+fn operator(src: &str, outside: &[Wrapper]) -> String {
+    fix_with(src, Dialect::JassVm, |k| k.name == "wrapper-call" || k.name == "redundant-parentheses", outside).text
+}
+
+/// The wrappers of `src` (a Blizzard.j of the test's).
+fn wrappers(src: &str) -> Vec<Wrapper> {
+    wrappers_of(&crate::parse_with(src, Dialect::JassVm).unwrap().items, src)
 }
 
 #[test]
 fn a_function_of_operators_is_called_as_its_operators() {
     // Blizzard.j's, from its body: not by name.
     let blizzard = "function GetBooleanAnd takes boolean valueA, boolean valueB returns boolean\n    return valueA and valueB\nendfunction\nfunction GetBooleanOr takes boolean valueA, boolean valueB returns boolean\n    return valueA or valueB\nendfunction\nfunction Twice takes integer a returns integer\n    return a + a\nendfunction\nfunction Sub takes integer a, integer b returns integer\n    return b - a\nendfunction\n";
-    let p = crate::parse_with(blizzard, Dialect::JassVm).unwrap();
-    let ops: Vec<Operator> = p.items.iter().filter_map(|i| match i { crate::ast::TopLevel::Function(f) => operator_of(f, blizzard), _ => None }).collect();
+    let ops = wrappers(blizzard);
     let names: Vec<&str> = ops.iter().map(|o| o.name.as_str()).collect();
-    // A parameter twice, or out of order: not one.
-    assert_eq!(names, ["GetBooleanAnd", "GetBooleanOr"]);
+    // A parameter twice, or out of order: wrappers too (each call says).
+    assert_eq!(names, ["GetBooleanAnd", "GetBooleanOr", "Twice", "Sub"]);
     let src = "boolean a = false\nboolean b = false\nboolean c = false\ninteger i = 0\nunit u = null\nfunction F takes nothing returns boolean\n    return GetBooleanAnd(not a, GetBooleanOr(b, i == 1))\nendfunction\n";
     // `or` binds tighter than `and`: the inner one needs none.
     assert_eq!(operator(src, &ops), "boolean a = false\nboolean b = false\nboolean c = false\ninteger i = 0\nunit u = null\nfunction F takes nothing returns boolean\n    return not a and b or i == 1\nendfunction\n");
@@ -386,3 +390,35 @@ fn a_function_of_operators_is_called_as_its_operators() {
     assert_eq!(operator(src, &[]), "boolean a = false\nboolean b = false\nboolean c = false\ninteger i = 0\nunit u = null\nfunction Both takes boolean x, boolean y returns boolean\n    return x and y\nendfunction\nfunction F takes nothing returns boolean\n    return a and b\nendfunction\n");
 }
 
+
+#[test]
+fn a_wrapper_is_called_as_what_it_passes_on() {
+    // Blizzard.j's, from their bodies: not by name.
+    let blizzard = "function SetDestructableInvulnerableBJ takes destructable d, boolean flag returns nothing\n    call SetDestructableInvulnerable(d, flag)\nendfunction\nfunction ShowImageBJ takes boolean flag, image whichImage returns nothing\n    call ShowImage(whichImage, flag)\nendfunction\nfunction SinBJ takes real degrees returns real\n    return Sin(degrees * bj_DEGTORAD)\nendfunction\nfunction TriggerRegisterTimerEventPeriodic takes trigger trig, real timeout returns event\n    return TriggerRegisterTimerEvent(trig, timeout, true)\nendfunction\nfunction Twice takes integer a returns integer\n    return a + a\nendfunction\nfunction Ident takes real r returns real\n    return r\nendfunction\nfunction Lots takes nothing returns nothing\n    call A()\n    call B()\nendfunction\n";
+    let ws = wrappers(blizzard);
+    let names: Vec<&str> = ws.iter().map(|o| o.name.as_str()).collect();
+    // What computes more (SinBJ) is a function of its own.
+    assert_eq!(names, ["SetDestructableInvulnerableBJ", "ShowImageBJ", "TriggerRegisterTimerEventPeriodic", "Twice", "Ident"]);
+    let head = "constant real bj_DEGTORAD = 0.017\ndestructable d = null\nimage m = null\ntrigger t = null\nreal x = 0\ninteger n = 0\n";
+    let fixed = |body: &str| operator(&format!("{head}function F takes nothing returns nothing\n{body}\nendfunction\n"), &ws);
+    let same = |body: &str| format!("{head}function F takes nothing returns nothing\n{body}\nendfunction\n");
+    let fixed_with = |ws: &[Wrapper], body: &str| operator(&format!("{head}function F takes nothing returns nothing\n{body}\nendfunction\n"), ws);
+    // A call: the native's, in order.
+    assert_eq!(fixed("    SetDestructableInvulnerableBJ(GetEnumDestructable(), true)"), same("    SetDestructableInvulnerable(GetEnumDestructable(), true)"));
+    // Turned round: literals and globals read can be.
+    assert_eq!(fixed("    ShowImageBJ(true, m)"), same("    ShowImage(m, true)"));
+    // An integer where a real goes: a call's argument converts it the same.
+    assert_eq!(fixed("    x = SinBJ(90)"), same("    x = SinBJ(90)"));
+    assert_eq!(fixed("    TriggerRegisterTimerEventPeriodic(t, 2)"), same("    TriggerRegisterTimerEvent(t, 2, true)"));
+    // A value given back alone: an integer stays one, kept.
+    assert_eq!(fixed("    x = Ident(n) / 2"), same("    x = Ident(n) / 2"));
+    // Used twice: a literal or a local only.
+    assert_eq!(fixed("    n = Twice(3)"), same("    n = 3 + 3"));
+    assert_eq!(fixed("    n = Twice(GetRandomInt(0, 1))"), same("    n = Twice(GetRandomInt(0, 1))"));
+    // Turned round, the first changing the game and the second reading it: kept.
+    assert_eq!(fixed("    ShowImageBJ(UnitAddAbility(null, 'A000'), CreateImage(\"\", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))"), same("    ShowImageBJ(UnitAddAbility(null, 'A000'), CreateImage(\"\", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))"));
+    // A local of the wrapper's global's name where it's called: kept.
+    let ws = wrappers("function GetLastCreatedImage takes nothing returns image\n    return m\nendfunction\n");
+    assert_eq!(operator(&format!("{head}function F takes nothing returns nothing\n    image m = null\n    ShowImage(GetLastCreatedImage(), true)\nendfunction\n"), &ws), format!("{head}function F takes nothing returns nothing\n    image m = null\n    ShowImage(GetLastCreatedImage(), true)\nendfunction\n"));
+    assert_eq!(fixed_with(&ws, "    ShowImage(GetLastCreatedImage(), true)"), same("    ShowImage(m, true)"));
+}

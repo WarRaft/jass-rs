@@ -112,10 +112,10 @@ pub const FIXES: &[FixKind] = &[
         does: "a function with nothing in it removed with its calls (each alone on its line, its arguments doing at most `@effect read`), when nothing else in the project names it",
     },
     FixKind {
-        name: "operator-call",
+        name: "wrapper-call",
         strict: true,
         rule: None,
-        does: "a call of a function that only puts operators to its parameters (its body one `return` of them, each once, in order: Blizzard.j's `GetBooleanAnd`, `GetBooleanOr`, World Editor's filters) written as those operators of its arguments, when the arguments it may not evaluate (`and`/`or`) or evaluates later do at most `@effect read`; found by the body, the file's own functions and the project's and the game's (`fix_with`)",
+        does: "a call of a function that only passes its parameters on (its body one `call` or `return` of one function given its parameters, literals and globals as they are, of one of them alone, or of operators of its parameters: Blizzard.j's `SetDestructableInvulnerableBJ`, `GetLastCreatedUnit`, `GetBooleanAnd`) written as what it passes on, its parameters the arguments, when that does what the call did (an argument used more than once a literal or a local; one not used or perhaps not evaluated doing at most `@effect read`; none moved past one it must keep its order with; reals kept reals); found by the body, the file's own functions and the project's and the game's (`fix_with`)",
     },
     FixKind {
         name: "condition-chain",
@@ -176,7 +176,7 @@ impl FixKind {
             "duplicate-function" => "Use the same function instead",
             "shared-function" => "Move the function to functions/",
             "condition-chain" => "Write the conditions as one 'return'",
-            "operator-call" => "Write the call as its operators",
+            "wrapper-call" => "Write what the function passes on",
             _ => self.does,
         }
     }
@@ -204,9 +204,9 @@ pub fn fix(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool) -> Fixed 
     fix_with(src, dialect, on, &[])
 }
 
-/// [`fix`], knowing the operators (`operator-call`) of the project's other
-/// files and the game's: [`operator_of`] of their functions.
-pub fn fix_with(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, outside: &[Operator]) -> Fixed {
+/// [`fix`], knowing the wrappers (`wrapper-call`) of the project's other
+/// files and the game's: [`wrappers_of`] their files.
+pub fn fix_with(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, outside: &[Wrapper]) -> Fixed {
     let mut out = Fixed { text: src.to_string(), counts: Vec::new() };
     let Some(mut want) = meaning(src, dialect, &[]) else { return out };
     // Again while something changes: a set gone may leave its local unused.
@@ -336,8 +336,8 @@ pub fn actions(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, from:
     actions_with(src, dialect, on, from, to, &[])
 }
 
-/// [`actions`], knowing the operators of the project and the game ([`fix_with`]).
-pub fn actions_with(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, from: usize, to: usize, outside: &[Operator]) -> Vec<Action> {
+/// [`actions`], knowing the wrappers of the project and the game ([`fix_with`]).
+pub fn actions_with(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, from: usize, to: usize, outside: &[Wrapper]) -> Vec<Action> {
     let mut out = Vec::new();
     let text = Text::new(src);
     // Read only when some place is there: most lines have none.
@@ -387,10 +387,10 @@ fn keeps(fixed: &str, dialect: Dialect, old: Option<&parser_rs::Node>, want: &st
     let gone: Vec<usize> = chosen.iter().flat_map(|p| p.gone.iter().copied()).collect();
     let inv: Vec<(usize, Inv)> = chosen.iter().filter_map(|p| p.inv).collect();
     let chains: Vec<&(usize, Vec<(bool, Inv)>)> = chosen.iter().filter_map(|p| p.chain.as_ref()).collect();
-    let calls: Vec<(usize, &Operator)> = chosen.iter().filter_map(|p| p.call.as_ref().map(|(i, o, _)| (*i, &**o))).collect();
+    let calls: Vec<(Site, &Wrapper)> = chosen.iter().filter_map(|p| p.call.as_ref().map(|(i, o, _)| (*i, &**o))).collect();
     let names: std::collections::HashSet<String> = chosen.iter().find_map(|p| p.call.as_ref().map(|(_, _, n)| (**n).clone())).unwrap_or_default();
     let want = match old {
-        Some(t) if !chains.is_empty() || !calls.is_empty() => render_inv(&operators(&chained(t, &chains), &calls, &names), &gone, &inv),
+        Some(t) if !chains.is_empty() || !calls.is_empty() => render_inv(&wrapped(&chained(t, &chains), &calls, &names), &gone, &inv),
         Some(t) if !gone.is_empty() || !inv.is_empty() => render_inv(t, &gone, &inv),
         _ => want.to_string(),
     };
@@ -426,9 +426,9 @@ struct Place {
     /// returns and, of one returning false, how its condition is turned
     /// round; its body one `return` of them.
     chain: Option<(usize, Vec<(bool, Inv)>)>,
-    /// An [`Operator`]'s call: its place among the calls of the
-    /// operators' names (as written), made its operators (`operator-call`'s).
-    call: Option<(usize, std::sync::Arc<Operator>, std::sync::Arc<std::collections::HashSet<String>>)>,
+    /// A [`Wrapper`]'s call: where it is, made what it passes on
+    /// (`wrapper-call`'s).
+    call: Option<(Site, std::sync::Arc<Wrapper>, std::sync::Arc<std::collections::HashSet<String>>)>,
 }
 
 impl From<Vec<usize>> for Place {
@@ -592,86 +592,269 @@ fn chained(tree: &parser_rs::Node, chains: &[&(usize, Vec<(bool, Inv)>)]) -> par
     t
 }
 
-/// A function that only puts operators to its parameters
-/// (`operator-call`'s: Blizzard.j's `GetBooleanAnd`, `return valueA and
-/// valueB`): its body one `return` of its parameters (each once, in the
-/// order they're declared) and operators, nothing else (no call, no
-/// global, no literal). Found by its body: [`operator_of`].
+/// A function that only passes its parameters on (`wrapper-call`'s): its
+/// body one `call`, or one `return`, of one function given its
+/// parameters, literals and globals as they are (Blizzard.j's
+/// `SetDestructableInvulnerableBJ`, `call SetDestructableInvulnerable(d,
+/// flag)`; `UnitDamageTargetBJ`, its constants put in), of one of them
+/// alone (`GetLastCreatedUnit`, `return bj_lastCreatedUnit`), or of
+/// operators of its parameters (`GetBooleanAnd`, `return valueA and
+/// valueB`). What computes more (`SinBJ`, a project's helper) is a
+/// function of its own. Found by its body: [`wrapper_of`].
 #[derive(Debug, Clone)]
-pub struct Operator {
-    pub name: String,
-    /// Its parameters' types, in order.
-    types: Vec<String>,
-    /// Its value's text around its parameters: `pieces[0] p0 pieces[1] p1 … pieces[n]`.
-    pieces: Vec<String>,
-    /// Its value's tree, the parameters `Var <name>`.
-    tree: parser_rs::Node,
-    params: Vec<String>,
-    /// Whether it has `and` or `or` (an operand perhaps not evaluated).
-    short: bool,
+pub struct Wrapper(std::sync::Arc<Body>);
+
+impl std::ops::Deref for Wrapper {
+    type Target = Body;
+    fn deref(&self) -> &Body {
+        &self.0
+    }
 }
 
-/// `f` (of a file whose text is `src`) as an [`Operator`], if it's one.
-pub fn operator_of(f: &crate::ast::FunctionDecl, src: &str) -> Option<Operator> {
-    use crate::ast::{BinOp, Expr, ExprKind, Stmt};
-    if f.sig.params.is_empty() || f.sig.returns.is_none() {
-        return None;
+/// A [`Wrapper`]'s function: shared, the project's every file given them.
+#[derive(Debug)]
+pub struct Body {
+    pub name: String,
+    sig: crate::ast::FunctionSig,
+    /// Its value (a `call`'s: the call as a value).
+    expr: crate::ast::Expr,
+    /// Its value's text around its parameters' uses, as written:
+    /// `pieces[0] u0 pieces[1] u1 … pieces[n]`.
+    pieces: Vec<String>,
+    /// Each use's parameter, as written (the order they're evaluated).
+    order: Vec<usize>,
+    /// Its value's tree, the parameters `Var <name>`.
+    tree: parser_rs::Node,
+}
+
+/// What a use of a parameter is in: a call's argument, an operand next to
+/// another (a `real` parameter given an integer converts it the same
+/// there when the other is real), else something else.
+enum Around<'a> {
+    Argument,
+    Beside(&'a crate::ast::Expr),
+    Other,
+}
+
+impl Body {
+    /// The uses of its parameters, as written: each one's parameter,
+    /// what it's in, and whether it's perhaps not evaluated (`and`/`or`'s
+    /// right).
+    fn uses(&self) -> Vec<(usize, Around<'_>, bool)> {
+        use crate::ast::{BinOp, Expr, ExprKind};
+        fn go<'a>(e: &'a Expr, around: Around<'a>, maybe: bool, params: &[crate::ast::Param], out: &mut Vec<(usize, Around<'a>, bool)>) {
+            match &e.kind {
+                ExprKind::Var(v) => {
+                    if let Some(i) = params.iter().position(|p| &p.name == v) {
+                        out.push((i, around, maybe));
+                    }
+                }
+                ExprKind::ArrayAccess(_, i) => go(i, Around::Other, maybe, params, out),
+                ExprKind::Call(_, args) => args.iter().for_each(|a| go(a, Around::Argument, maybe, params, out)),
+                ExprKind::Unary(_, x) => go(x, Around::Other, maybe, params, out),
+                ExprKind::Binary(a, BinOp::And | BinOp::Or, b) => {
+                    go(a, Around::Other, maybe, params, out);
+                    go(b, Around::Other, true, params, out);
+                }
+                ExprKind::Binary(a, _, b) => {
+                    go(a, Around::Beside(b), maybe, params, out);
+                    go(b, Around::Beside(a), maybe, params, out);
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        go(&self.expr, Around::Other, false, &self.sig.params, &mut out);
+        out
     }
-    let [Stmt::Return { value: Some(e), .. }] = f.body.as_slice() else { return None };
+
+    /// The names its value reads or calls but its parameters'.
+    fn names(&self) -> (Vec<&str>, Vec<&str>) {
+        use crate::ast::ExprKind;
+        let (mut vars, mut calls) = (Vec::new(), Vec::new());
+        crate::walk::exprs(&self.expr, false, &mut |e, _| {
+            match &e.kind {
+                ExprKind::Var(v) | ExprKind::ArrayAccess(v, _) if !self.sig.params.iter().any(|p| &p.name == v) => vars.push(v.as_str()),
+                ExprKind::Call(n, _) | ExprKind::FuncRef(n) => calls.push(n.as_str()),
+                _ => {}
+            }
+            true
+        });
+        (vars, calls)
+    }
+
+    /// Whether it or its value names one of `names` (what another fix
+    /// takes away: its text, put where it's called, would name it).
+    pub fn mentions(&self, names: &std::collections::HashSet<String>) -> bool {
+        let (vars, calls) = self.names();
+        names.contains(&self.name) || vars.iter().chain(&calls).any(|n| names.contains(*n))
+    }
+
+    /// Whether its value is a call (it can stand as a `call`).
+    fn calls(&self) -> bool {
+        matches!(self.expr.kind, crate::ast::ExprKind::Call(..))
+    }
+}
+
+/// `f` (of a file whose text is `src`) as a [`Wrapper`], if it's one.
+pub fn wrapper_of(f: &crate::ast::FunctionDecl, src: &str) -> Option<Wrapper> {
+    let lines: Vec<&str> = parser_rs::lines::lines(src).collect();
+    wrapper_in(f, &lines)
+}
+
+/// `span`'s text of a file's `lines`.
+fn span_text(lines: &[&str], s: Span) -> String {
+    let mut out = String::new();
+    for l in s.start_line..=s.end_line {
+        let line: Vec<char> = lines.get(l - 1).map(|x| x.chars().collect()).unwrap_or_default();
+        let from = if l == s.start_line { s.start_col - 1 } else { 0 };
+        let to = if l == s.end_line { (s.end_col - 1).min(line.len()) } else { line.len() };
+        out.extend(&line[from.min(to)..to]);
+        if l != s.end_line {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// [`wrapper_of`], the file's text as its lines.
+fn wrapper_in(f: &crate::ast::FunctionDecl, lines: &[&str]) -> Option<Wrapper> {
+    use crate::ast::{Expr, ExprKind, Stmt};
+    let expr = match (f.body.as_slice(), &f.sig.returns) {
+        ([Stmt::Return { value: Some(e), .. }], Some(_)) => e.clone(),
+        ([Stmt::Call { name, args, line, .. }], None) => {
+            // The call's text on its line: its name to its `)`.
+            let text: String = lines.get(line - 1)?.to_string();
+            let lexed = tokenize_lossy(&text, Dialect::JassVm.spec());
+            let toks: Vec<&Token> = lexed.tokens.iter().filter(|t| !matches!(t.kind, TokenKind::Eof)).collect();
+            let at = toks.iter().position(|t| matches!(&t.kind, TokenKind::Ident(x) if x == name))?;
+            let close = closing(&toks, at + 1)?;
+            Expr { kind: ExprKind::Call(name.clone(), args.clone()), span: Span::new(*line, toks[at].col, *line, toks[close].end_col) }
+        }
+        _ => return None,
+    };
+    // Passed on as it is: one call of parameters, literals and globals
+    // (not of itself), one of them alone, or operators of parameters.
     let params: Vec<&str> = f.sig.params.iter().map(|p| p.name.as_str()).collect();
-    // Its parameters' uses, in the order written; whether it's operators only.
-    fn uses<'a>(e: &'a Expr, params: &[&str], out: &mut Vec<&'a Expr>, short: &mut bool) -> bool {
+    let leaf = |e: &Expr| match &e.kind {
+        ExprKind::IntLiteral(_) | ExprKind::RealLiteral(_) | ExprKind::StringLiteral(_) | ExprKind::BoolLiteral(_) | ExprKind::Null | ExprKind::Var(_) | ExprKind::FuncRef(_) => true,
+        ExprKind::Unary(_, x) => matches!(x.kind, ExprKind::IntLiteral(_) | ExprKind::RealLiteral(_)),
+        _ => false,
+    };
+    fn operators(e: &Expr, params: &[&str]) -> bool {
         match &e.kind {
-            ExprKind::Var(v) if params.contains(&v.as_str()) => {
-                out.push(e);
-                true
-            }
-            ExprKind::Unary(_, x) => uses(x, params, out, short),
-            ExprKind::Binary(a, op, b) => {
-                *short |= matches!(op, BinOp::And | BinOp::Or);
-                uses(a, params, out, short) && uses(b, params, out, short)
-            }
+            ExprKind::Var(v) => params.contains(&v.as_str()),
+            ExprKind::Unary(_, x) => operators(x, params),
+            ExprKind::Binary(a, _, b) => operators(a, params) && operators(b, params),
             _ => false,
         }
     }
-    let (mut at, mut short) = (Vec::new(), false);
-    if !uses(e, &params, &mut at, &mut short) || at.len() != params.len() {
+    let on = match &expr.kind {
+        ExprKind::Call(n, args) => n != &f.sig.name && args.iter().all(leaf),
+        _ => leaf(&expr) || operators(&expr, &params),
+    };
+    if !on || f.sig.params.iter().any(|p| f.sig.params.iter().filter(|q| q.name == p.name).count() > 1) {
         return None;
     }
-    if at.iter().zip(&params).any(|(u, p)| !matches!(&u.kind, ExprKind::Var(v) if v == p)) {
-        return None;
+    let mut w = Body { name: f.sig.name.clone(), sig: f.sig.clone(), expr, pieces: Vec::new(), order: Vec::new(), tree: parser_rs::Node::leaf("") };
+    // The text around its parameters' uses (lines of the definition's file).
+    let mut spans = Vec::new();
+    crate::walk::exprs(&w.expr, false, &mut |e, _| {
+        if let ExprKind::Var(v) = &e.kind
+            && let Some(i) = w.sig.params.iter().position(|p| &p.name == v)
+        {
+            spans.push((i, e.span));
+        }
+        true
+    });
+    spans.sort_by_key(|(_, s)| (s.start_line, s.start_col));
+    let e = w.expr.span;
+    let mut from = (e.start_line, e.start_col);
+    for (i, s) in &spans {
+        w.pieces.push(span_text(lines, Span::new(from.0, from.1, s.start_line, s.start_col)));
+        w.order.push(*i);
+        from = (s.end_line, s.end_col);
     }
-    // The text around them (lines of the definition's file).
-    let whole = crate::walk::text(src, e.span);
-    let mut pieces = Vec::new();
-    let mut from = (e.span.start_line, e.span.start_col);
-    for u in &at {
-        pieces.push(crate::walk::text(src, parser_rs::Span::new(from.0, from.1, u.span.start_line, u.span.start_col)));
-        from = (u.span.end_line, u.span.end_col);
-    }
-    pieces.push(crate::walk::text(src, parser_rs::Span::new(from.0, from.1, e.span.end_line, e.span.end_col)));
+    w.pieces.push(span_text(lines, Span::new(from.0, from.1, e.end_line, e.end_col)));
     // Its tree: of a function returning it alone.
+    let whole = span_text(lines, e);
     let probe = format!("function F takes nothing returns nothing\nreturn {}\nendfunction\n", whole.replace('\n', " "));
     let program = crate::parse_with(&probe, Dialect::JassVm).ok()?;
-    let tree = crate::printer::build_tree(&program).children.first()?.children.first()?.children.first()?.clone();
-    Some(Operator {
-        name: f.sig.name.clone(),
-        types: f.sig.params.iter().map(|p| p.type_name.clone()).collect(),
-        pieces,
-        tree,
-        params: params.iter().map(|p| p.to_string()).collect(),
-        short,
-    })
+    w.tree = crate::printer::build_tree(&program).children.first()?.children.first()?.children.first()?.clone();
+    Some(Wrapper(std::sync::Arc::new(w)))
 }
 
-/// The calls `operator-call` writes as their operators in `src`
-/// (`outside` the project's and the game's operators): each one's span
-/// and the function called (its lint warnings: the fix's places, not
+/// The [`Wrapper`]s of a file's functions others can call by their names:
+/// its own, and its libraries' but those private or reading what's private
+/// there.
+pub fn wrappers_of(items: &[crate::ast::TopLevel], src: &str) -> Vec<Wrapper> {
+    use crate::ast::{Access, TopLevel};
+    fn go(items: &[TopLevel], src: &[&str], hidden: &std::collections::HashSet<String>, out: &mut Vec<Wrapper>) {
+        for item in items {
+            match item {
+                TopLevel::Function(f) if f.sig.modifiers.access != Access::Private => {
+                    if let Some(w) = wrapper_in(f, src) {
+                        let (vars, calls) = w.names();
+                        if !vars.iter().chain(&calls).any(|n| hidden.contains(*n)) {
+                            out.push(w);
+                        }
+                    }
+                }
+                TopLevel::Library(l) => {
+                    let mut hidden = hidden.clone();
+                    for i in &l.items {
+                        match i {
+                            TopLevel::Function(f) if f.sig.modifiers.access != Access::Default => {
+                                hidden.insert(f.sig.name.clone());
+                            }
+                            TopLevel::Globals(gs) => hidden.extend(gs.iter().filter(|g| g.modifiers.access != Access::Default).map(|g| g.name.clone())),
+                            TopLevel::Global(g) if g.modifiers.access != Access::Default => {
+                                hidden.insert(g.name.clone());
+                            }
+                            _ => {}
+                        }
+                    }
+                    go(&l.items, src, &hidden, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    let lines: Vec<&str> = parser_rs::lines::lines(src).collect();
+    let mut out = Vec::new();
+    go(items, &lines, &std::collections::HashSet::new(), &mut out);
+    out
+}
+
+/// The `)` closing the `(` at `toks[open]`.
+fn closing(toks: &[&Token], open: usize) -> Option<usize> {
+    if !matches!(toks.get(open)?.kind, TokenKind::Punct(Punct::LParen)) {
+        return None;
+    }
+    let mut depth = 0;
+    for (i, t) in toks.iter().enumerate().skip(open) {
+        match t.kind {
+            TokenKind::Punct(Punct::LParen) => depth += 1,
+            TokenKind::Punct(Punct::RParen) => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The calls `wrapper-call` writes as what their functions pass on in
+/// `src` (`outside` the project's and the game's wrappers): each one's
+/// span and the function called (its lint warnings: the fix's places, not
 /// yet proved).
-pub fn operator_calls(src: &str, dialect: Dialect, outside: &[Operator]) -> Vec<(Span, String)> {
+pub fn wrapper_calls(src: &str, dialect: Dialect, outside: &[Wrapper]) -> Vec<(Span, String)> {
     let text = Text::new(src);
     let read = Read::new(src, dialect, None, outside);
-    places_in("operator-call", src, &text, dialect, &read)
+    places_in("wrapper-call", src, &text, dialect, &read)
         .into_iter()
         .filter_map(|p| {
             let (from, to) = (p.repl.first()?.0, p.repl.last()?.1);
@@ -681,13 +864,21 @@ pub fn operator_calls(src: &str, dialect: Dialect, outside: &[Operator]) -> Vec<
         .collect()
 }
 
-/// `tree` with the calls at `calls` (their places among the calls of the
-/// operators' names, as written: the tree's order) made what their
-/// operator is, its parameters the arguments.
-fn operators(tree: &parser_rs::Node, calls: &[(usize, &Operator)], names: &std::collections::HashSet<String>) -> parser_rs::Node {
-    fn put(n: &parser_rs::Node, params: &[String], args: &[parser_rs::Node]) -> parser_rs::Node {
+/// Where a call `wrapper-call` makes is: an expression's call, by its
+/// place among the calls of the wrappers' names (as written: the tree's
+/// order), or a `call`, by its line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Site {
+    Expr(usize),
+    Stmt(usize),
+}
+
+/// `tree` with the calls at `calls` made what their wrapper passes on,
+/// its parameters the arguments.
+fn wrapped(tree: &parser_rs::Node, calls: &[(Site, &Wrapper)], names: &std::collections::HashSet<String>) -> parser_rs::Node {
+    fn put(n: &parser_rs::Node, params: &[crate::ast::Param], args: &[parser_rs::Node]) -> parser_rs::Node {
         if let Some(name) = n.label.strip_prefix("Var ")
-            && let Some(i) = params.iter().position(|p| p == name)
+            && let Some(i) = params.iter().position(|p| p.name == name)
         {
             return args[i].clone();
         }
@@ -695,20 +886,34 @@ fn operators(tree: &parser_rs::Node, calls: &[(usize, &Operator)], names: &std::
         m.children = n.children.iter().map(|c| put(c, params, args)).collect();
         m
     }
-    fn go(n: &mut parser_rs::Node, calls: &[(usize, &Operator)], names: &std::collections::HashSet<String>, at: &mut usize) {
-        // Its arguments first: a call in one is a later place.
-        let mine = n.label.strip_prefix("Call ").filter(|x| names.contains(*x)).map(|_| {
-            *at += 1;
-            *at - 1
+    fn go(n: &mut parser_rs::Node, calls: &[(Site, &Wrapper)], names: &std::collections::HashSet<String>, at: &mut usize) {
+        let call = n.label.strip_prefix("Call ").map(|x| match x.rsplit_once(" (line ") {
+            Some((name, line)) => (name.to_string(), line.strip_suffix(')').and_then(|l| l.parse::<usize>().ok())),
+            None => (x.to_string(), None),
         });
+        // Its arguments first: a call in one is a later place.
+        let site = match &call {
+            Some((name, None)) if names.contains(name) => {
+                *at += 1;
+                Some(Site::Expr(*at - 1))
+            }
+            Some((_, Some(line))) => Some(Site::Stmt(*line)),
+            _ => None,
+        };
         for c in &mut n.children {
             go(c, calls, names, at);
         }
-        if let Some(i) = mine
-            && let Some((_, op)) = calls.iter().find(|(x, _)| *x == i)
-            && n.children.len() == op.params.len()
+        if let Some(site) = site
+            && let Some((_, w)) = calls.iter().find(|(s, _)| *s == site)
+            && n.children.len() == w.sig.params.len()
         {
-            *n = put(&op.tree, &op.params, &n.children);
+            let mut m = put(&w.tree, &w.sig.params, &n.children);
+            if let Site::Stmt(line) = site {
+                m.label = format!("{} (line {line})", m.label);
+                m.kind = n.kind;
+                m.span = n.span;
+            }
+            *n = m;
         }
     }
     let mut t = tree.clone();
@@ -716,40 +921,85 @@ fn operators(tree: &parser_rs::Node, calls: &[(usize, &Operator)], names: &std::
     t
 }
 
-/// `operator-call`'s places: each call of an [`Operator`] (the file's own,
-/// else one of `outside`: what the project and the game declare) whose
-/// arguments after the first do at most `@effect read` (with `and`/`or` one
-/// may not be evaluated; the operator's value is evaluated after them all)
-/// and the first too when it has neither; a `real` parameter given only a
-/// value known to be real (an integer's `/` would be another). Written
-/// `(t0 (a0) t1 (a1) … tn)`: the name, its brackets and its commas
-/// replaced (a call in an argument another place); the parentheses are
+/// What a wrapper's value does, in the order it's done: its parameters'
+/// uses (each its parameter's argument's effect where the call is) and
+/// the rest's own (a call's, a global's read, a division's).
+fn steps(e: &crate::ast::Expr, w: &Wrapper, scope: &crate::effect::Scope, world: &dyn crate::effect::World, out: &mut Vec<(Option<usize>, crate::effect::Effect)>) {
+    use crate::ast::{BinOp, ExprKind};
+    use crate::effect::{Effect, expr_effect};
+    match &e.kind {
+        ExprKind::Var(v) => match w.sig.params.iter().position(|p| &p.name == v) {
+            Some(i) => out.push((Some(i), Effect::Pure)),
+            None => out.push((None, expr_effect(e, scope, world))),
+        },
+        ExprKind::ArrayAccess(_, i) => {
+            steps(i, w, scope, world, out);
+            out.push((None, expr_effect(e, scope, world)));
+        }
+        ExprKind::Call(n, args) => {
+            args.iter().for_each(|a| steps(a, w, scope, world, out));
+            out.push((None, world.effect(n).unwrap_or(Effect::Write)));
+        }
+        ExprKind::Unary(_, x) => steps(x, w, scope, world, out),
+        ExprKind::Binary(a, op, b) => {
+            steps(a, w, scope, world, out);
+            steps(b, w, scope, world, out);
+            let nonzero = match b.kind {
+                ExprKind::IntLiteral(n) => n != 0,
+                ExprKind::RealLiteral(r) => r != 0.0,
+                _ => false,
+            };
+            if matches!(op, BinOp::Div | BinOp::Mod) && !nonzero {
+                out.push((None, Effect::Write));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `wrapper-call`'s places: each call of a [`Wrapper`] (the file's own,
+/// else one of `outside`: what the project and the game declare) written
+/// as what it passes on, its parameters the arguments, when that does what
+/// the call did: an argument it uses no more than once unless it's a
+/// literal or a local; one it doesn't use, or may not evaluate
+/// (`and`/`or`), doing at most `@effect read`; none moved past what it
+/// must keep its order with (one changing the game and another reading or
+/// changing it, the wrapper's own calls and reads too, which the call made
+/// after them all); a `real` parameter given what's known to be real, or
+/// used only where an integer converts the same (a call's argument, an
+/// operand next to a real); a `real` value known to be real; at a `call`,
+/// a call; none of its names a local there; in strict JASS, no function of
+/// the file below the caller called. Written `(t0 (a0) t1 (a1) … tn)` when
+/// each argument is used once, in order (the name, its brackets and its
+/// commas replaced: a call in an argument another place), else as a whole
+/// (one in it made next time); the parentheses are
 /// `redundant-parentheses`'.
-fn operator_places(src: &str, toks: &[&Token], text: &Text, program: &crate::ast::Program, read: &Read) -> Vec<Place> {
+fn wrapper_places(src: &str, toks: &[&Token], text: &Text, program: &crate::ast::Program, read: &Read, dialect: Dialect) -> Vec<Place> {
     use crate::ast::{Expr, ExprKind, Stmt, TopLevel};
-    use crate::effect::{Code, expr_effect, game};
+    use crate::effect::{Code, Effect, expr_effect, game};
     let mut fs = Vec::new();
     collect_functions(&program.items, &mut fs);
     // The file's own first: a name declared in it is its.
-    let mut known: HashMap<String, std::sync::Arc<Operator>> = HashMap::new();
+    let mut known: HashMap<String, std::sync::Arc<Wrapper>> = HashMap::new();
     let own: std::collections::HashSet<&str> = fs.iter().map(|f| f.sig.name.as_str()).collect();
-    for op in read.outside.iter().filter(|o| !own.contains(o.name.as_str())) {
-        known.insert(op.name.clone(), std::sync::Arc::new(op.clone()));
+    for w in read.outside.iter().filter(|w| !own.contains(w.name.as_str())) {
+        known.insert(w.name.clone(), std::sync::Arc::new(w.clone()));
     }
-    for f in &fs {
-        if let Some(op) = operator_of(f, src) {
-            known.insert(op.name.clone(), std::sync::Arc::new(op));
-        }
+    for w in wrappers_of(&program.items, src) {
+        known.insert(w.name.clone(), std::sync::Arc::new(w));
     }
     if known.is_empty() {
         return Vec::new();
     }
+    let lines: HashMap<&str, usize> = fs.iter().map(|f| (f.sig.name.as_str(), f.sig.line)).collect();
     let game = game();
     let world = Code::new(program, Some(src), &*game);
     let (types, returns) = file_types(program);
-    // Every call of their names, as written, and whether it's one to make.
+    // Every call of their names in expressions, as written, and whether
+    // it's one to make; and the `call`s to make.
     let mut found: Vec<(&Expr, bool)> = Vec::new();
-    fn calls<'a>(e: &'a Expr, known: &HashMap<String, std::sync::Arc<Operator>>, out: &mut Vec<&'a Expr>) {
+    let mut stmts_found: Vec<&Stmt> = Vec::new();
+    fn calls<'a>(e: &'a Expr, known: &HashMap<String, std::sync::Arc<Wrapper>>, out: &mut Vec<&'a Expr>) {
         crate::walk::exprs(e, false, &mut |x, _| {
             if let ExprKind::Call(n, _) = &x.kind
                 && known.contains_key(n)
@@ -760,7 +1010,7 @@ fn operator_places(src: &str, toks: &[&Token], text: &Text, program: &crate::ast
         });
     }
     // Globals' values: places to count, not to make.
-    fn globals<'a>(items: &'a [TopLevel], known: &HashMap<String, std::sync::Arc<Operator>>, out: &mut Vec<&'a Expr>) {
+    fn globals<'a>(items: &'a [TopLevel], known: &HashMap<String, std::sync::Arc<Wrapper>>, out: &mut Vec<&'a Expr>) {
         for item in items {
             match item {
                 TopLevel::Globals(g) => g.iter().filter_map(|d| d.initializer.as_ref()).for_each(|e| calls(e, known, out)),
@@ -791,12 +1041,100 @@ fn operator_places(src: &str, toks: &[&Token], text: &Text, program: &crate::ast
             }
         }
     }
+    fn call_stmts<'a>(body: &'a [Stmt], known: &HashMap<String, std::sync::Arc<Wrapper>>, out: &mut Vec<&'a Stmt>) {
+        for st in body {
+            match st {
+                Stmt::Call { name, .. } if known.contains_key(name) => out.push(st),
+                Stmt::If { branches, else_branch, .. } => {
+                    branches.iter().for_each(|(_, b)| call_stmts(b, known, out));
+                    else_branch.iter().for_each(|b| call_stmts(b, known, out));
+                }
+                Stmt::Loop { body, .. } => call_stmts(body, known, out),
+                Stmt::Debug { stmt, .. } => call_stmts(std::slice::from_ref(stmt), known, out),
+                _ => {}
+            }
+        }
+    }
+    let class = |e: Effect| match e {
+        Effect::Pure => 0,
+        Effect::Read => 1,
+        _ => 2,
+    };
+    let clash = |a: u8, b: u8| a > 0 && b > 0 && (a == 2 || b == 2);
     for f in &fs {
         let wanted = read.wanted(f, toks);
         let mut scope = crate::effect::Scope::of(f);
         locals(&f.body, &mut scope);
         let mut stmts: Vec<(&Stmt, crate::effect::Scope)> = Vec::new();
         walk(&f.body, &mut crate::effect::Scope::of(f), &mut stmts);
+        // Whether a call of `w` with `args` here is one to make.
+        let ok = |w: &Wrapper, args: &[Expr], stmt: bool| -> bool {
+            if !wanted || args.len() != w.sig.params.len() || (stmt && !w.calls()) || (!stmt && w.sig.returns.is_none()) {
+                return false;
+            }
+            let (vars, called) = w.names();
+            if vars.iter().any(|v| scope.own.contains(*v)) {
+                return false;
+            }
+            if dialect == Dialect::Strict && called.iter().any(|n| lines.get(n).is_some_and(|l| *l >= f.sig.line)) {
+                return false;
+            }
+            let effects: Vec<Effect> = args.iter().map(|a| expr_effect(a, &scope, &world)).collect();
+            let uses = w.uses();
+            for (i, a) in args.iter().enumerate() {
+                let n = uses.iter().filter(|(p, _, _)| *p == i).count();
+                let leaf = matches!(&a.kind, ExprKind::IntLiteral(_) | ExprKind::RealLiteral(_) | ExprKind::StringLiteral(_) | ExprKind::BoolLiteral(_) | ExprKind::Null | ExprKind::FuncRef(_))
+                    || matches!(&a.kind, ExprKind::Var(v) if scope.own.contains(v) && scope.set.contains(v));
+                if (n > 1 && !leaf) || (n == 0 && !effects[i].droppable()) {
+                    return false;
+                }
+                if uses.iter().any(|(p, _, maybe)| *p == i && *maybe) && !effects[i].droppable() {
+                    return false;
+                }
+            }
+            // Its value's types where the call is.
+            let me = crate::ast::FunctionDecl { sig: w.sig.clone(), body: Vec::new() };
+            let real = |e: &Expr| expr_type(e, &me, &[], &types, &returns).as_deref() == Some("real");
+            for (i, a) in args.iter().enumerate() {
+                if w.sig.params[i].type_name == "real" && expr_type(a, f, &stmts, &types, &returns).as_deref() != Some("real") {
+                    let converts = uses.iter().filter(|(p, _, _)| *p == i).all(|(_, around, _)| match around {
+                        Around::Argument => true,
+                        Around::Beside(other) => real(other),
+                        Around::Other => false,
+                    });
+                    if !converts {
+                        return false;
+                    }
+                }
+            }
+            if w.sig.returns.as_deref() == Some("real") && !real(&w.expr) {
+                return false;
+            }
+            // In the order done: none past what it must keep its order with.
+            let mut ws = crate::effect::Scope::default();
+            for p in &w.sig.params {
+                ws.own.insert(p.name.clone());
+                ws.set.insert(p.name.clone());
+            }
+            let mut done = Vec::new();
+            steps(&w.expr, w, &ws, &world, &mut done);
+            for (k, (p, e)) in done.iter().enumerate() {
+                for (q, _) in &done[k + 1..] {
+                    let Some(j) = *q else { continue };
+                    let later = class(effects[j]);
+                    let moved = match p {
+                        // The call's own after every argument: now before this one.
+                        None => clash(class(*e), later),
+                        // Argument `i` before `j`: the call had them the other way round.
+                        Some(i) => *i > j && clash(class(effects[*i]), later),
+                    };
+                    if moved {
+                        return false;
+                    }
+                }
+            }
+            true
+        };
         let mut roots = Vec::new();
         crate::walk::function(&f.sig.params, &f.body, &mut |e, _| roots.push(e));
         let mut here = Vec::new();
@@ -805,38 +1143,75 @@ fn operator_places(src: &str, toks: &[&Token], text: &Text, program: &crate::ast
         }
         for e in here {
             let ExprKind::Call(n, args) = &e.kind else { continue };
-            let op = &known[n];
-            let ok = wanted
-                && args.len() == op.params.len()
-                // The first is evaluated first either way; with no `and`/`or` all are, in order.
-                && args.iter().enumerate().all(|(i, a)| i == 0 || !op.short || expr_effect(a, &scope, &world).droppable())
-                && args.iter().zip(&op.types).all(|(a, t)| t != "real" || expr_type(a, f, &stmts, &types, &returns).as_deref() == Some("real"));
-            found.push((e, ok));
+            found.push((e, ok(&known[n], args, false)));
+        }
+        let mut cs = Vec::new();
+        call_stmts(&f.body, &known, &mut cs);
+        for st in cs {
+            let Stmt::Call { name, args, .. } = st else { continue };
+            if ok(&known[name], args, true) {
+                stmts_found.push(st);
+            }
         }
     }
     found.sort_by_key(|(e, _)| (e.span.start_line, e.span.start_col));
     let names = std::sync::Arc::new(known.keys().cloned().collect::<std::collections::HashSet<String>>());
-    let mut out = Vec::new();
+    let at = |l: usize, c: usize| text.at(l, c);
+    // A call's edits: its name to its `)` (`start..end`), its arguments.
+    let edits = |w: &Wrapper, start: usize, end: usize, spans: &[(usize, usize)], stmt: bool| -> (Vec<(usize, usize, String)>, bool) {
+        let (open, close) = if stmt { ("", "") } else { ("(", ")") };
+        let in_order = w.order.iter().copied().eq(0..spans.len());
+        if spans.is_empty() {
+            return (vec![(start, end, format!("{open}{}{close}", w.pieces[0]))], false);
+        }
+        if in_order {
+            let mut repl = vec![(start, spans[0].0, format!("{open}{}(", w.pieces[0]))];
+            for k in 1..spans.len() {
+                repl.push((spans[k - 1].1, spans[k].0, format!("){}(", w.pieces[k])));
+            }
+            repl.push((spans[spans.len() - 1].1, end, format!("){}{close}", w.pieces[spans.len()])));
+            return (repl, false);
+        }
+        let arg = |i: usize| -> String { text.chars[spans[i].0..spans[i].1].iter().collect() };
+        let mut s = format!("{open}{}", w.pieces[0]);
+        for (k, i) in w.order.iter().enumerate() {
+            s += &format!("({}){}", arg(*i), w.pieces[k + 1]);
+        }
+        s += close;
+        (vec![(start, end, s)], true)
+    };
+    let mut out: Vec<(Place, bool, (usize, usize))> = Vec::new();
     for (i, (e, ok)) in found.iter().enumerate() {
         let ExprKind::Call(n, args) = &e.kind else { continue };
         if !ok {
             continue;
         }
-        let op = &known[n];
-        let at = |l: usize, c: usize| text.at(l, c);
+        let w = &known[n];
         let (start, end) = (at(e.span.start_line, e.span.start_col), at(e.span.end_line, e.span.end_col));
         if end == 0 || text.chars.get(end - 1) != Some(&')') {
             continue;
         }
         let spans: Vec<(usize, usize)> = args.iter().map(|a| (at(a.span.start_line, a.span.start_col), at(a.span.end_line, a.span.end_col))).collect();
-        let mut repl = vec![(start, spans[0].0, format!("({}(", op.pieces[0]))];
-        for k in 1..spans.len() {
-            repl.push((spans[k - 1].1, spans[k].0, format!("){}(", op.pieces[k])));
-        }
-        repl.push((spans[spans.len() - 1].1, end, format!("){})", op.pieces[spans.len()])));
-        out.push(Place { chars: Vec::new(), gone: Vec::new(), repl, inv: None, chain: None, call: Some((i, op.clone(), names.clone())) });
+        let (repl, whole) = edits(w, start, end, &spans, false);
+        out.push((Place { chars: Vec::new(), gone: Vec::new(), repl, inv: None, chain: None, call: Some((Site::Expr(i), w.clone(), names.clone())) }, whole, (start, end)));
     }
-    out
+    for st in &stmts_found {
+        let Stmt::Call { name, args, line, .. } = st else { continue };
+        let w = &known[name];
+        let first = toks.partition_point(|t| t.line < *line);
+        let Some(k) = toks[first..].iter().take_while(|t| t.line == *line).position(|t| matches!(&t.kind, TokenKind::Ident(x) if x == name)) else { continue };
+        let Some(close) = closing(toks, first + k + 1) else { continue };
+        let (start, end) = (at(*line, toks[first + k].col), at(toks[close].end_line, toks[close].end_col));
+        let spans: Vec<(usize, usize)> = args.iter().map(|a| (at(a.span.start_line, a.span.start_col), at(a.span.end_line, a.span.end_col))).collect();
+        let (repl, whole) = edits(w, start, end, &spans, true);
+        out.push((Place { chars: Vec::new(), gone: Vec::new(), repl, inv: None, chain: None, call: Some((Site::Stmt(*line), w.clone(), names.clone())) }, whole, (start, end)));
+    }
+    // One in a call written as a whole: next time.
+    let wholes: Vec<(usize, usize)> = out.iter().filter(|(_, w, _)| *w).map(|(_, _, s)| *s).collect();
+    out.into_iter()
+        .filter(|(_, _, (s, e))| !wholes.iter().any(|(ws, we)| ws <= s && e <= we && (ws, we) != (s, e)))
+        .map(|(p, _, _)| p)
+        .collect()
 }
 
 /// A condition's node turned round as `how` says.
@@ -865,15 +1240,15 @@ fn turn_cond(cond: &parser_rs::Node, how: Inv) -> parser_rs::Node {
 /// a fix needs it), and the lines asked for (`actions`'): only the
 /// functions on them are looked into by the fixes that read the program.
 struct Read {
-    /// The project's and the game's operators (`operator-call`).
-    outside: Vec<Operator>,
+    /// The project's and the game's wrappers (`wrapper-call`).
+    outside: Vec<Wrapper>,
     lexed: parser_rs::Lexed,
     program: std::cell::OnceCell<Option<crate::ast::Program>>,
     within: Option<(usize, usize)>,
 }
 
 impl Read {
-    fn new(src: &str, dialect: Dialect, within: Option<(usize, usize)>, outside: &[Operator]) -> Self {
+    fn new(src: &str, dialect: Dialect, within: Option<(usize, usize)>, outside: &[Wrapper]) -> Self {
         Read { outside: outside.to_vec(), lexed: tokenize_lossy(src, dialect.spec()), program: std::cell::OnceCell::new(), within }
     }
 
@@ -911,9 +1286,9 @@ fn places_in(name: &str, src: &str, text: &Text, dialect: Dialect, read: &Read) 
         let Some(program) = read.program(src, dialect) else { return Vec::new() };
         return ifs(name, src, &toks, &lexed.comments, text, program, read);
     }
-    if name == "operator-call" {
+    if name == "wrapper-call" {
         let Some(program) = read.program(src, dialect) else { return Vec::new() };
-        return operator_places(src, &toks, text, program, read);
+        return wrapper_places(src, &toks, text, program, read, dialect);
     }
     if name == "condition-chain" {
         let Some(program) = read.program(src, dialect) else { return Vec::new() };
