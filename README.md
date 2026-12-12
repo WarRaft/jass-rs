@@ -973,6 +973,27 @@ all of them, and the fixes that read the program (`empty-if`,
   the chains first, then inlines them (one `if F() then` left with the
   condition itself).
 
+- **An operator's call** (`operator-call`; `fix::fix_with`,
+  `fix::actions_with` take the operators of the project's other files
+  and the game's: `operator_of` of their functions, the file's own
+  first): a function whose body is one `return` of its parameters (each
+  once, in the order declared) and operators alone is called as those
+  operators of its arguments: Blizzard.j's `GetBooleanAnd` (`return
+  valueA and valueB`) by its body, no name known. Arguments are
+  evaluated before the call, in order; written in, the first still is
+  first, and with no `and`/`or` all are, in order. With them, a later
+  one may not be: it must do at most `@effect read`. A `real` parameter
+  given what's not known to be real stays (an integer's `/`). The edit
+  replaces the name, brackets and commas only (`(t0 (a0) t1 (a1) t2)`),
+  so a call in an argument is a place of its own; `redundant-parentheses`
+  takes the extra off. The proof: the old tree with those calls' nodes
+  made the operator's tree, its parameters the arguments (`operators`),
+  each call known by its place among the calls of the operators' names
+  as written (the tree's order; one in a global's value counted, never
+  made).
+- **A duplicate function** (`duplicate-function`): the project's to
+  find (the server's Fix); the kind is here to be named and turned off.
+
 ## Effects
 
 `effect.rs`: what a call does besides its value, the least first:

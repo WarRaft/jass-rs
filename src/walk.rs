@@ -41,7 +41,8 @@ fn items<'a>(list: &'a [TopLevel], f: &mut dyn FnMut(&'a Expr, &Scope<'a>)) {
     }
 }
 
-fn function<'a>(params: &'a [crate::ast::Param], body: &'a [Stmt], f: &mut dyn FnMut(&'a Expr, &Scope<'a>)) {
+/// Each expression a function's body holds, with its scope (`roots`' for one function).
+pub fn function<'a>(params: &'a [crate::ast::Param], body: &'a [Stmt], f: &mut dyn FnMut(&'a Expr, &Scope<'a>)) {
     let mut scope = Scope::default();
     for p in params {
         scope.types.insert(p.name.as_str(), p.type_name.as_str());

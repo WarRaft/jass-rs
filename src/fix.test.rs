@@ -358,3 +358,31 @@ fn doubled_parentheses_go_one_pair_at_a_time() {
     let fixed = fix(src, Dialect::Strict, |k| k.name == "redundant-parentheses");
     assert_eq!(fixed.text, "function F takes boolean a, boolean b returns boolean\n    if a == b then\n        return not (a and b)\n    endif\n    return false\nendfunction\n");
 }
+
+/// Only `operator-call` made (and the parentheses it leaves taken off).
+fn operator(src: &str, outside: &[Operator]) -> String {
+    fix_with(src, Dialect::JassVm, |k| k.name == "operator-call" || k.name == "redundant-parentheses", outside).text
+}
+
+#[test]
+fn a_function_of_operators_is_called_as_its_operators() {
+    // Blizzard.j's, from its body: not by name.
+    let blizzard = "function GetBooleanAnd takes boolean valueA, boolean valueB returns boolean\n    return valueA and valueB\nendfunction\nfunction GetBooleanOr takes boolean valueA, boolean valueB returns boolean\n    return valueA or valueB\nendfunction\nfunction Twice takes integer a returns integer\n    return a + a\nendfunction\nfunction Sub takes integer a, integer b returns integer\n    return b - a\nendfunction\n";
+    let p = crate::parse_with(blizzard, Dialect::JassVm).unwrap();
+    let ops: Vec<Operator> = p.items.iter().filter_map(|i| match i { crate::ast::TopLevel::Function(f) => operator_of(f, blizzard), _ => None }).collect();
+    let names: Vec<&str> = ops.iter().map(|o| o.name.as_str()).collect();
+    // A parameter twice, or out of order: not one.
+    assert_eq!(names, ["GetBooleanAnd", "GetBooleanOr"]);
+    let src = "boolean a = false\nboolean b = false\nboolean c = false\ninteger i = 0\nunit u = null\nfunction F takes nothing returns boolean\n    return GetBooleanAnd(not a, GetBooleanOr(b, i == 1))\nendfunction\n";
+    // `or` binds tighter than `and`: the inner one needs none.
+    assert_eq!(operator(src, &ops), "boolean a = false\nboolean b = false\nboolean c = false\ninteger i = 0\nunit u = null\nfunction F takes nothing returns boolean\n    return not a and b or i == 1\nendfunction\n");
+    let src = "boolean a = false\nboolean b = false\nboolean c = false\ninteger i = 0\nunit u = null\nfunction F takes nothing returns boolean\n    return GetBooleanOr(a, GetBooleanAnd(b, c))\nendfunction\n";
+    assert_eq!(operator(src, &ops), "boolean a = false\nboolean b = false\nboolean c = false\ninteger i = 0\nunit u = null\nfunction F takes nothing returns boolean\n    return a or (b and c)\nendfunction\n");
+    // One it might not evaluate changing the game: kept.
+    let src = "boolean a = false\nboolean b = false\nboolean c = false\ninteger i = 0\nunit u = null\nfunction F takes nothing returns boolean\n    return GetBooleanAnd(a, UnitAddAbility(u, 'A000'))\nendfunction\n";
+    assert_eq!(operator(src, &ops), src);
+    // The file's own one, found the same way.
+    let src = "boolean a = false\nboolean b = false\nboolean c = false\ninteger i = 0\nunit u = null\nfunction Both takes boolean x, boolean y returns boolean\n    return x and y\nendfunction\nfunction F takes nothing returns boolean\n    return Both(a, b)\nendfunction\n";
+    assert_eq!(operator(src, &[]), "boolean a = false\nboolean b = false\nboolean c = false\ninteger i = 0\nunit u = null\nfunction Both takes boolean x, boolean y returns boolean\n    return x and y\nendfunction\nfunction F takes nothing returns boolean\n    return a and b\nendfunction\n");
+}
+

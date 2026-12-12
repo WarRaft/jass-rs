@@ -112,10 +112,22 @@ pub const FIXES: &[FixKind] = &[
         does: "a function with nothing in it removed with its calls (each alone on its line, its arguments doing at most `@effect read`), when nothing else in the project names it",
     },
     FixKind {
+        name: "operator-call",
+        strict: true,
+        rule: None,
+        does: "a call of a function that only puts operators to its parameters (its body one `return` of them, each once, in order: Blizzard.j's `GetBooleanAnd`, `GetBooleanOr`, World Editor's filters) written as those operators of its arguments, when the arguments it may not evaluate (`and`/`or`) or evaluates later do at most `@effect read`; found by the body, the file's own functions and the project's and the game's (`fix_with`)",
+    },
+    FixKind {
         name: "condition-chain",
         strict: true,
         rule: None,
         does: "a boolean function of 'if' guards each returning true or false, then a 'return' (World Editor's conditions, `Trig_..._Func002C`), written as one 'return' of their conditions (`not E and ...` for a guard returning false, `E or ...` for one returning true, in order); `not E` written as `empty-then` turns E round",
+    },
+    FixKind {
+        name: "duplicate-function",
+        strict: false,
+        rule: None,
+        does: "a function the same as another of the project (the same parameters' and value's types, the same body but for spaces, comments and its parameters' names; World Editor's `ForGroup` callbacks): its uses made the first's, it removed (the project's to find: the server's Fix)",
     },
     FixKind {
         name: "inline-function",
@@ -155,7 +167,9 @@ impl FixKind {
             "unused-function" => "Remove the unused function",
             "empty-function" => "Remove the empty function and its calls",
             "inline-function" => "Put the function in place of its call",
+            "duplicate-function" => "Use the same function instead",
             "condition-chain" => "Write the conditions as one 'return'",
+            "operator-call" => "Write the call as its operators",
             _ => self.does,
         }
     }
@@ -180,6 +194,12 @@ const ONE_BY_ONE: usize = 64;
 /// `src` (read in `dialect`) with every fix `on` says is on made. Code
 /// that doesn't parse is left as it is.
 pub fn fix(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool) -> Fixed {
+    fix_with(src, dialect, on, &[])
+}
+
+/// [`fix`], knowing the operators (`operator-call`) of the project's other
+/// files and the game's: [`operator_of`] of their functions.
+pub fn fix_with(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, outside: &[Operator]) -> Fixed {
     let mut out = Fixed { text: src.to_string(), counts: Vec::new() };
     let Some(mut want) = meaning(src, dialect, &[]) else { return out };
     // Again while something changes: a set gone may leave its local unused.
@@ -190,13 +210,13 @@ pub fn fix(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool) -> Fixed 
                 continue;
             }
             let text = Text::new(&out.text);
-            let places = places(kind.name, &out.text, &text, dialect);
+            let places = places_in(kind.name, &out.text, &text, dialect, &Read::new(&out.text, dialect, None, outside));
             if places.is_empty() {
                 continue;
             }
             // What the fixed text must mean: the program, but for the lines
             // the places take out of it (an unused local's).
-            let old = places.iter().any(|p| !p.gone.is_empty() || p.inv.is_some() || p.chain.is_some()).then(|| tree(&out.text, dialect)).flatten();
+            let old = places.iter().any(|p| !p.gone.is_empty() || p.inv.is_some() || p.chain.is_some() || p.call.is_some()).then(|| tree(&out.text, dialect)).flatten();
             let keeps = |fixed: &str, chosen: &[&Place]| keeps(fixed, dialect, old.as_ref(), &want, chosen);
             let made = |chosen: &[&Place]| apply_edits(&out.text, &edits(&text, chosen));
             let every: Vec<&Place> = places.iter().collect();
@@ -306,12 +326,17 @@ pub struct Action {
 /// them (the file with them made means the same: all together, else one
 /// by one, those that keep it). In `FIXES`' order.
 pub fn actions(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, from: usize, to: usize) -> Vec<Action> {
+    actions_with(src, dialect, on, from, to, &[])
+}
+
+/// [`actions`], knowing the operators of the project and the game ([`fix_with`]).
+pub fn actions_with(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, from: usize, to: usize, outside: &[Operator]) -> Vec<Action> {
     let mut out = Vec::new();
     let text = Text::new(src);
     // Read only when some place is there: most lines have none.
     let mut want: Option<Option<String>> = None;
     let mut old = None;
-    let read = Read::new(src, dialect, Some((from, to)));
+    let read = Read::new(src, dialect, Some((from, to)), outside);
     for kind in FIXES {
         if (!kind.strict && dialect == Dialect::Strict) || !on(kind) {
             continue;
@@ -325,7 +350,7 @@ pub fn actions(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, from:
             continue;
         }
         let Some(want) = want.get_or_insert_with(|| meaning(src, dialect, &[])).clone() else { return out };
-        if here.iter().any(|p| !p.gone.is_empty() || p.inv.is_some()) && old.is_none() {
+        if here.iter().any(|p| !p.gone.is_empty() || p.inv.is_some() || p.chain.is_some() || p.call.is_some()) && old.is_none() {
             old = tree(src, dialect);
         }
         let proved = |chosen: &[&Place]| keeps(&apply_edits(src, &edits(&text, chosen)), dialect, old.as_ref(), &want, chosen);
@@ -355,8 +380,10 @@ fn keeps(fixed: &str, dialect: Dialect, old: Option<&parser_rs::Node>, want: &st
     let gone: Vec<usize> = chosen.iter().flat_map(|p| p.gone.iter().copied()).collect();
     let inv: Vec<(usize, Inv)> = chosen.iter().filter_map(|p| p.inv).collect();
     let chains: Vec<&(usize, Vec<(bool, Inv)>)> = chosen.iter().filter_map(|p| p.chain.as_ref()).collect();
+    let calls: Vec<(usize, &Operator)> = chosen.iter().filter_map(|p| p.call.as_ref().map(|(i, o, _)| (*i, &**o))).collect();
+    let names: std::collections::HashSet<String> = chosen.iter().find_map(|p| p.call.as_ref().map(|(_, _, n)| (**n).clone())).unwrap_or_default();
     let want = match old {
-        Some(t) if !chains.is_empty() => render_inv(&chained(t, &chains), &gone, &inv),
+        Some(t) if !chains.is_empty() || !calls.is_empty() => render_inv(&operators(&chained(t, &chains), &calls, &names), &gone, &inv),
         Some(t) if !gone.is_empty() || !inv.is_empty() => render_inv(t, &gone, &inv),
         _ => want.to_string(),
     };
@@ -392,11 +419,14 @@ struct Place {
     /// returns and, of one returning false, how its condition is turned
     /// round; its body one `return` of them.
     chain: Option<(usize, Vec<(bool, Inv)>)>,
+    /// An [`Operator`]'s call: its place among the calls of the
+    /// operators' names (as written), made its operators (`operator-call`'s).
+    call: Option<(usize, std::sync::Arc<Operator>, std::sync::Arc<std::collections::HashSet<String>>)>,
 }
 
 impl From<Vec<usize>> for Place {
     fn from(chars: Vec<usize>) -> Self {
-        Place { chars, gone: Vec::new(), repl: Vec::new(), inv: None, chain: None }
+        Place { chars, gone: Vec::new(), repl: Vec::new(), inv: None, chain: None, call: None }
     }
 }
 
@@ -555,6 +585,236 @@ fn chained(tree: &parser_rs::Node, chains: &[&(usize, Vec<(bool, Inv)>)]) -> par
     t
 }
 
+/// A function that only puts operators to its parameters
+/// (`operator-call`'s: Blizzard.j's `GetBooleanAnd`, `return valueA and
+/// valueB`): its body one `return` of its parameters (each once, in the
+/// order they're declared) and operators, nothing else (no call, no
+/// global, no literal). Found by its body: [`operator_of`].
+#[derive(Debug, Clone)]
+pub struct Operator {
+    pub name: String,
+    /// Its parameters' types, in order.
+    types: Vec<String>,
+    /// Its value's text around its parameters: `pieces[0] p0 pieces[1] p1 … pieces[n]`.
+    pieces: Vec<String>,
+    /// Its value's tree, the parameters `Var <name>`.
+    tree: parser_rs::Node,
+    params: Vec<String>,
+    /// Whether it has `and` or `or` (an operand perhaps not evaluated).
+    short: bool,
+}
+
+/// `f` (of a file whose text is `src`) as an [`Operator`], if it's one.
+pub fn operator_of(f: &crate::ast::FunctionDecl, src: &str) -> Option<Operator> {
+    use crate::ast::{BinOp, Expr, ExprKind, Stmt};
+    if f.sig.params.is_empty() || f.sig.returns.is_none() {
+        return None;
+    }
+    let [Stmt::Return { value: Some(e), .. }] = f.body.as_slice() else { return None };
+    let params: Vec<&str> = f.sig.params.iter().map(|p| p.name.as_str()).collect();
+    // Its parameters' uses, in the order written; whether it's operators only.
+    fn uses<'a>(e: &'a Expr, params: &[&str], out: &mut Vec<&'a Expr>, short: &mut bool) -> bool {
+        match &e.kind {
+            ExprKind::Var(v) if params.contains(&v.as_str()) => {
+                out.push(e);
+                true
+            }
+            ExprKind::Unary(_, x) => uses(x, params, out, short),
+            ExprKind::Binary(a, op, b) => {
+                *short |= matches!(op, BinOp::And | BinOp::Or);
+                uses(a, params, out, short) && uses(b, params, out, short)
+            }
+            _ => false,
+        }
+    }
+    let (mut at, mut short) = (Vec::new(), false);
+    if !uses(e, &params, &mut at, &mut short) || at.len() != params.len() {
+        return None;
+    }
+    if at.iter().zip(&params).any(|(u, p)| !matches!(&u.kind, ExprKind::Var(v) if v == p)) {
+        return None;
+    }
+    // The text around them (lines of the definition's file).
+    let whole = crate::walk::text(src, e.span);
+    let mut pieces = Vec::new();
+    let mut from = (e.span.start_line, e.span.start_col);
+    for u in &at {
+        pieces.push(crate::walk::text(src, parser_rs::Span::new(from.0, from.1, u.span.start_line, u.span.start_col)));
+        from = (u.span.end_line, u.span.end_col);
+    }
+    pieces.push(crate::walk::text(src, parser_rs::Span::new(from.0, from.1, e.span.end_line, e.span.end_col)));
+    // Its tree: of a function returning it alone.
+    let probe = format!("function F takes nothing returns nothing\nreturn {}\nendfunction\n", whole.replace('\n', " "));
+    let program = crate::parse_with(&probe, Dialect::JassVm).ok()?;
+    let tree = crate::printer::build_tree(&program).children.first()?.children.first()?.children.first()?.clone();
+    Some(Operator {
+        name: f.sig.name.clone(),
+        types: f.sig.params.iter().map(|p| p.type_name.clone()).collect(),
+        pieces,
+        tree,
+        params: params.iter().map(|p| p.to_string()).collect(),
+        short,
+    })
+}
+
+/// `tree` with the calls at `calls` (their places among the calls of the
+/// operators' names, as written: the tree's order) made what their
+/// operator is, its parameters the arguments.
+fn operators(tree: &parser_rs::Node, calls: &[(usize, &Operator)], names: &std::collections::HashSet<String>) -> parser_rs::Node {
+    fn put(n: &parser_rs::Node, params: &[String], args: &[parser_rs::Node]) -> parser_rs::Node {
+        if let Some(name) = n.label.strip_prefix("Var ")
+            && let Some(i) = params.iter().position(|p| p == name)
+        {
+            return args[i].clone();
+        }
+        let mut m = n.clone();
+        m.children = n.children.iter().map(|c| put(c, params, args)).collect();
+        m
+    }
+    fn go(n: &mut parser_rs::Node, calls: &[(usize, &Operator)], names: &std::collections::HashSet<String>, at: &mut usize) {
+        // Its arguments first: a call in one is a later place.
+        let mine = n.label.strip_prefix("Call ").filter(|x| names.contains(*x)).map(|_| {
+            *at += 1;
+            *at - 1
+        });
+        for c in &mut n.children {
+            go(c, calls, names, at);
+        }
+        if let Some(i) = mine
+            && let Some((_, op)) = calls.iter().find(|(x, _)| *x == i)
+            && n.children.len() == op.params.len()
+        {
+            *n = put(&op.tree, &op.params, &n.children);
+        }
+    }
+    let mut t = tree.clone();
+    go(&mut t, calls, names, &mut 0);
+    t
+}
+
+/// `operator-call`'s places: each call of an [`Operator`] (the file's own,
+/// else one of `outside`: what the project and the game declare) whose
+/// arguments after the first do at most `@effect read` (with `and`/`or` one
+/// may not be evaluated; the operator's value is evaluated after them all)
+/// and the first too when it has neither; a `real` parameter given only a
+/// value known to be real (an integer's `/` would be another). Written
+/// `(t0 (a0) t1 (a1) … tn)`: the name, its brackets and its commas
+/// replaced (a call in an argument another place); the parentheses are
+/// `redundant-parentheses`'.
+fn operator_calls(src: &str, toks: &[&Token], text: &Text, program: &crate::ast::Program, read: &Read) -> Vec<Place> {
+    use crate::ast::{Expr, ExprKind, Stmt, TopLevel};
+    use crate::effect::{Code, expr_effect, game};
+    let mut fs = Vec::new();
+    collect_functions(&program.items, &mut fs);
+    // The file's own first: a name declared in it is its.
+    let mut known: HashMap<String, std::sync::Arc<Operator>> = HashMap::new();
+    let own: std::collections::HashSet<&str> = fs.iter().map(|f| f.sig.name.as_str()).collect();
+    for op in read.outside.iter().filter(|o| !own.contains(o.name.as_str())) {
+        known.insert(op.name.clone(), std::sync::Arc::new(op.clone()));
+    }
+    for f in &fs {
+        if let Some(op) = operator_of(f, src) {
+            known.insert(op.name.clone(), std::sync::Arc::new(op));
+        }
+    }
+    if known.is_empty() {
+        return Vec::new();
+    }
+    let game = game();
+    let world = Code::new(program, Some(src), &*game);
+    let (types, returns) = file_types(program);
+    // Every call of their names, as written, and whether it's one to make.
+    let mut found: Vec<(&Expr, bool)> = Vec::new();
+    fn calls<'a>(e: &'a Expr, known: &HashMap<String, std::sync::Arc<Operator>>, out: &mut Vec<&'a Expr>) {
+        crate::walk::exprs(e, false, &mut |x, _| {
+            if let ExprKind::Call(n, _) = &x.kind
+                && known.contains_key(n)
+            {
+                out.push(x);
+            }
+            true
+        });
+    }
+    // Globals' values: places to count, not to make.
+    fn globals<'a>(items: &'a [TopLevel], known: &HashMap<String, std::sync::Arc<Operator>>, out: &mut Vec<&'a Expr>) {
+        for item in items {
+            match item {
+                TopLevel::Globals(g) => g.iter().filter_map(|d| d.initializer.as_ref()).for_each(|e| calls(e, known, out)),
+                TopLevel::Global(d) => d.initializer.iter().for_each(|e| calls(e, known, out)),
+                TopLevel::Library(l) => globals(&l.items, known, out),
+                _ => {}
+            }
+        }
+    }
+    let mut counted = Vec::new();
+    globals(&program.items, &known, &mut counted);
+    found.extend(counted.into_iter().map(|e| (e, false)));
+    fn locals(body: &[Stmt], scope: &mut crate::effect::Scope) {
+        for st in body {
+            match st {
+                Stmt::Local { name, initializer, is_array, .. } => {
+                    scope.own.insert(name.clone());
+                    if initializer.is_some() || *is_array {
+                        scope.set.insert(name.clone());
+                    }
+                }
+                Stmt::If { branches, else_branch, .. } => {
+                    branches.iter().for_each(|(_, b)| locals(b, scope));
+                    else_branch.iter().for_each(|b| locals(b, scope));
+                }
+                Stmt::Loop { body, .. } => locals(body, scope),
+                _ => {}
+            }
+        }
+    }
+    for f in &fs {
+        let wanted = read.wanted(f, toks);
+        let mut scope = crate::effect::Scope::of(f);
+        locals(&f.body, &mut scope);
+        let mut stmts: Vec<(&Stmt, crate::effect::Scope)> = Vec::new();
+        walk(&f.body, &mut crate::effect::Scope::of(f), &mut stmts);
+        let mut roots = Vec::new();
+        crate::walk::function(&f.sig.params, &f.body, &mut |e, _| roots.push(e));
+        let mut here = Vec::new();
+        for root in roots {
+            calls(root, &known, &mut here);
+        }
+        for e in here {
+            let ExprKind::Call(n, args) = &e.kind else { continue };
+            let op = &known[n];
+            let ok = wanted
+                && args.len() == op.params.len()
+                // The first is evaluated first either way; with no `and`/`or` all are, in order.
+                && args.iter().enumerate().all(|(i, a)| i == 0 || !op.short || expr_effect(a, &scope, &world).droppable())
+                && args.iter().zip(&op.types).all(|(a, t)| t != "real" || expr_type(a, f, &stmts, &types, &returns).as_deref() == Some("real"));
+            found.push((e, ok));
+        }
+    }
+    found.sort_by_key(|(e, _)| (e.span.start_line, e.span.start_col));
+    let names = std::sync::Arc::new(known.keys().cloned().collect::<std::collections::HashSet<String>>());
+    let mut out = Vec::new();
+    for (i, (e, ok)) in found.iter().enumerate() {
+        let ExprKind::Call(n, args) = &e.kind else { continue };
+        if !ok {
+            continue;
+        }
+        let op = &known[n];
+        let at = |l: usize, c: usize| text.at(l, c);
+        let (start, end) = (at(e.span.start_line, e.span.start_col), at(e.span.end_line, e.span.end_col));
+        if end == 0 || text.chars.get(end - 1) != Some(&')') {
+            continue;
+        }
+        let spans: Vec<(usize, usize)> = args.iter().map(|a| (at(a.span.start_line, a.span.start_col), at(a.span.end_line, a.span.end_col))).collect();
+        let mut repl = vec![(start, spans[0].0, format!("({}(", op.pieces[0]))];
+        for k in 1..spans.len() {
+            repl.push((spans[k - 1].1, spans[k].0, format!("){}(", op.pieces[k])));
+        }
+        repl.push((spans[spans.len() - 1].1, end, format!("){})", op.pieces[spans.len()])));
+        out.push(Place { chars: Vec::new(), gone: Vec::new(), repl, inv: None, chain: None, call: Some((i, op.clone(), names.clone())) });
+    }
+    out
+}
+
 /// A condition's node turned round as `how` says.
 fn turn_cond(cond: &parser_rs::Node, how: Inv) -> parser_rs::Node {
     match how {
@@ -577,24 +837,20 @@ fn turn_cond(cond: &parser_rs::Node, how: Inv) -> parser_rs::Node {
     }
 }
 
-/// The places fix `name` changes in `src`, each the characters it
-/// deletes, found by tokens: what the result means is checked by `fix`.
-fn places(name: &str, src: &str, text: &Text, dialect: Dialect) -> Vec<Place> {
-    places_in(name, src, text, dialect, &Read::new(src, dialect, None))
-}
-
 /// A file read once for every fix's places: its tokens, its program (when
 /// a fix needs it), and the lines asked for (`actions`'): only the
 /// functions on them are looked into by the fixes that read the program.
 struct Read {
+    /// The project's and the game's operators (`operator-call`).
+    outside: Vec<Operator>,
     lexed: parser_rs::Lexed,
     program: std::cell::OnceCell<Option<crate::ast::Program>>,
     within: Option<(usize, usize)>,
 }
 
 impl Read {
-    fn new(src: &str, dialect: Dialect, within: Option<(usize, usize)>) -> Self {
-        Read { lexed: tokenize_lossy(src, dialect.spec()), program: std::cell::OnceCell::new(), within }
+    fn new(src: &str, dialect: Dialect, within: Option<(usize, usize)>, outside: &[Operator]) -> Self {
+        Read { outside: outside.to_vec(), lexed: tokenize_lossy(src, dialect.spec()), program: std::cell::OnceCell::new(), within }
     }
 
     fn program(&self, src: &str, dialect: Dialect) -> Option<&crate::ast::Program> {
@@ -608,6 +864,12 @@ impl Read {
         let end = toks[first..].iter().find(|t| matches!(t.kind, TokenKind::Keyword(Kw::EndFunction))).map_or(usize::MAX, |t| t.line);
         f.sig.line <= to && end >= from
     }
+}
+
+/// The places fix `name` changes in `src` (the tests').
+#[cfg(test)]
+fn places(name: &str, src: &str, text: &Text, dialect: Dialect) -> Vec<Place> {
+    places_in(name, src, text, dialect, &Read::new(src, dialect, None, &[]))
 }
 
 fn places_in(name: &str, src: &str, text: &Text, dialect: Dialect, read: &Read) -> Vec<Place> {
@@ -624,6 +886,10 @@ fn places_in(name: &str, src: &str, text: &Text, dialect: Dialect, read: &Read) 
     if name == "empty-if" || name == "empty-then" {
         let Some(program) = read.program(src, dialect) else { return Vec::new() };
         return ifs(name, src, &toks, &lexed.comments, text, program, read);
+    }
+    if name == "operator-call" {
+        let Some(program) = read.program(src, dialect) else { return Vec::new() };
+        return operator_calls(src, &toks, text, program, read);
     }
     if name == "condition-chain" {
         let Some(program) = read.program(src, dialect) else { return Vec::new() };
@@ -756,7 +1022,7 @@ fn dead(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, 
                 gone.push(l);
             }
             if gone.len() == 1 + with_sets_len {
-                out.push(Place { chars, gone, repl: Vec::new(), inv: None, chain: None });
+                out.push(Place { chars, gone, repl: Vec::new(), inv: None, chain: None, call: None });
             }
         }
     }
@@ -775,7 +1041,7 @@ fn nulls(toks: &[&Token], comments: &[Span], text: &Text, program: &crate::ast::
         let own = &toks[first..=last];
         for (line, _) in crate::leak::redundant_nulls(f) {
             if let Some(chars) = statement_chars(own, comments, text, line) {
-                out.push(Place { chars, gone: vec![line], repl: Vec::new(), inv: None, chain: None });
+                out.push(Place { chars, gone: vec![line], repl: Vec::new(), inv: None, chain: None, call: None });
             }
         }
     }
@@ -843,7 +1109,7 @@ fn ifs(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, p
                     if !alone || comment_in((*line, 1), (*end_line + 1, 1)) {
                         continue;
                     }
-                    out.push(Place { chars: (text.at(*line, 1)..text.at(*end_line + 1, 1)).collect(), gone: vec![*line], repl: Vec::new(), inv: None, chain: None });
+                    out.push(Place { chars: (text.at(*line, 1)..text.at(*end_line + 1, 1)).collect(), gone: vec![*line], repl: Vec::new(), inv: None, chain: None, call: None });
                 }
                 "empty-then" => {
                     let (Some(body), Some(es), [(cond, then)]) = (else_branch, else_span, branches.as_slice()) else { continue };
@@ -893,7 +1159,7 @@ fn ifs(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, p
                             Inv::Wrap
                         }
                     };
-                    out.push(Place { chars, gone: Vec::new(), repl, inv: Some((*line, how)), chain: None });
+                    out.push(Place { chars, gone: Vec::new(), repl, inv: Some((*line, how)), chain: None, call: None });
                 }
                 _ => {}
             }
@@ -1029,7 +1295,7 @@ fn chains(src: &str, toks: &[&Token], comments: &[Span], text: &Text, program: &
         }
         let indent: String = text.chars[text.at(first, 1)..].iter().take_while(|c| matches!(c, ' ' | '\t')).collect();
         let repl = vec![(text.at(first, 1), text.at(end_line, 1), format!("{indent}return {}{nl}", acc.0))];
-        out.push(Place { chars: Vec::new(), gone: Vec::new(), repl, inv: None, chain: Some((f.sig.line, hows)) });
+        out.push(Place { chars: Vec::new(), gone: Vec::new(), repl, inv: None, chain: Some((f.sig.line, hows)), call: None });
     }
     out
 }
