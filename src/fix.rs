@@ -130,6 +130,12 @@ pub const FIXES: &[FixKind] = &[
         does: "a function the same as another of the project (the same parameters' and value's types, the same body but for spaces, comments and its parameters' names; World Editor's `ForGroup` callbacks): its uses made the first's, it removed (the project's to find: the server's Fix)",
     },
     FixKind {
+        name: "shared-function",
+        strict: false,
+        rule: None,
+        does: "a function of a trigger's file (`triggers/X.j`, as Split makes them) used by other files moved to `functions/<name>.j` as it's fixed (one there already: stays); the project's to find (the server's Fix)",
+    },
+    FixKind {
         name: "inline-function",
         strict: false,
         rule: None,
@@ -168,6 +174,7 @@ impl FixKind {
             "empty-function" => "Remove the empty function and its calls",
             "inline-function" => "Put the function in place of its call",
             "duplicate-function" => "Use the same function instead",
+            "shared-function" => "Move the function to functions/",
             "condition-chain" => "Write the conditions as one 'return'",
             "operator-call" => "Write the call as its operators",
             _ => self.does,
@@ -657,6 +664,23 @@ pub fn operator_of(f: &crate::ast::FunctionDecl, src: &str) -> Option<Operator> 
     })
 }
 
+/// The calls `operator-call` writes as their operators in `src`
+/// (`outside` the project's and the game's operators): each one's span
+/// and the function called (its lint warnings: the fix's places, not
+/// yet proved).
+pub fn operator_calls(src: &str, dialect: Dialect, outside: &[Operator]) -> Vec<(Span, String)> {
+    let text = Text::new(src);
+    let read = Read::new(src, dialect, None, outside);
+    places_in("operator-call", src, &text, dialect, &read)
+        .into_iter()
+        .filter_map(|p| {
+            let (from, to) = (p.repl.first()?.0, p.repl.last()?.1);
+            let ((sl, sc), (el, ec)) = (text.pos(from), text.pos(to));
+            Some((Span::new(sl, sc, el, ec), p.call?.1.name.clone()))
+        })
+        .collect()
+}
+
 /// `tree` with the calls at `calls` (their places among the calls of the
 /// operators' names, as written: the tree's order) made what their
 /// operator is, its parameters the arguments.
@@ -701,7 +725,7 @@ fn operators(tree: &parser_rs::Node, calls: &[(usize, &Operator)], names: &std::
 /// `(t0 (a0) t1 (a1) … tn)`: the name, its brackets and its commas
 /// replaced (a call in an argument another place); the parentheses are
 /// `redundant-parentheses`'.
-fn operator_calls(src: &str, toks: &[&Token], text: &Text, program: &crate::ast::Program, read: &Read) -> Vec<Place> {
+fn operator_places(src: &str, toks: &[&Token], text: &Text, program: &crate::ast::Program, read: &Read) -> Vec<Place> {
     use crate::ast::{Expr, ExprKind, Stmt, TopLevel};
     use crate::effect::{Code, expr_effect, game};
     let mut fs = Vec::new();
@@ -889,7 +913,7 @@ fn places_in(name: &str, src: &str, text: &Text, dialect: Dialect, read: &Read) 
     }
     if name == "operator-call" {
         let Some(program) = read.program(src, dialect) else { return Vec::new() };
-        return operator_calls(src, &toks, text, program, read);
+        return operator_places(src, &toks, text, program, read);
     }
     if name == "condition-chain" {
         let Some(program) = read.program(src, dialect) else { return Vec::new() };

@@ -994,6 +994,15 @@ all of them, and the fixes that read the program (`empty-if`,
 - **A duplicate function** (`duplicate-function`): the project's to
   find (the server's Fix); the kind is here to be named and turned off.
 
+- **A shared function** (`shared-function`): the server's too (a
+  function of `triggers/X.j` other files use, moved to `functions/`).
+
+The lint `constant-condition` (`constant.rs`) says, never fixes, an `or`
+of `x != a`, `x != b` (always true) and an `and` of `x == a`, `x == b`
+(always false): the same `x` (its text), other integer or string
+literals (reals aside: a NaN is unequal to all), in one chain of the
+operator (parentheses of their own taken through).
+
 ## Effects
 
 `effect.rs`: what a call does besides its value, the least first:
