@@ -43,8 +43,12 @@ pub fn lookup2(k: &[u8], initval: u32) -> u32 {
     c
 }
 
-/// What the game's `StringHash` gives for `text` (ASCII).
+/// What the game's `StringHash` gives for `text` (ASCII): 0 for an empty
+/// one, the native (1.26a's `0x6F3B2D30`) hashes none.
 pub fn string_hash(text: &[u8]) -> i32 {
+    if text.is_empty() {
+        return 0;
+    }
     let normal: Vec<u8> = text
         .iter()
         .map(|&b| match b {
