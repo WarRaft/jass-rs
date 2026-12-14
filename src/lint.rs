@@ -69,7 +69,7 @@ fn lint_items(items: &[TopLevel], diags: &mut Vec<Diagnostic>) {
             TopLevel::Function(f) => {
                 check_signature(&f.sig, "function", diags);
                 check_keywords(&f.body, diags);
-                check_function(f, diags);
+                check_function(f, None, diags);
             }
             TopLevel::Native(sig) => check_signature(sig, "native", diags),
             // Zinc blocks are linted by Zinc's own rules.
@@ -83,12 +83,13 @@ fn lint_items(items: &[TopLevel], diags: &mut Vec<Diagnostic>) {
                 {
                     check_array_struct(st, diags);
                 }
+                let bare = bare_members(item, members);
                 for m in all_members(members) {
                     if let StructMember::Method(MethodDecl { sig, body: Some(body), .. }) = m {
                         let f = FunctionDecl { sig: sig.clone(), body: body.clone() };
                         check_signature(&f.sig, "method", diags);
                         check_keywords(&f.body, diags);
-                        check_function(&f, diags);
+                        check_function(&f, Some(&bare), diags);
                     }
                 }
             }
@@ -433,7 +434,77 @@ fn check_signature(sig: &FunctionSig, what: &str, diags: &mut Vec<Diagnostic>) {
     ));
 }
 
-fn check_function(f: &FunctionDecl, diags: &mut Vec<Diagnostic>) {
+/// The names a type's methods may write bare for `this`'s members: its
+/// own that aren't static. `None`: any name may be one, as it has members
+/// from elsewhere (a parent, a module it implements, the struct a module
+/// is put in).
+type BareMembers<'a> = Option<HashSet<&'a str>>;
+
+fn bare_members<'a>(item: &TopLevel, members: &'a [StructMember]) -> BareMembers<'a> {
+    let TopLevel::Struct(st) = item else { return None };
+    if st.extends.as_deref().is_some_and(|e| e != "array") {
+        return None;
+    }
+    let mut own = HashSet::new();
+    for m in all_members(members) {
+        match m {
+            StructMember::Field(g) if g.modifiers.is_delegate => return None,
+            StructMember::Field(g) if !g.modifiers.is_static => {
+                own.insert(g.name.as_str());
+            }
+            StructMember::Method(me) if !me.sig.modifiers.is_static => {
+                own.insert(me.sig.name.as_str());
+            }
+            StructMember::Implement { .. } => return None,
+            _ => {}
+        }
+    }
+    Some(own)
+}
+
+/// Whether a body names a member bare (`x`, `x[i]`, `set x = ..`, `f()`):
+/// a static method's local `this` is the one it's of.
+fn names_bare_member(f: &FunctionDecl, locals: &[&Stmt], bare: &BareMembers) -> bool {
+    let mut names = HashSet::new();
+    for s in &f.body {
+        collect_bare_names(s, &mut names);
+    }
+    let own = |n: &str| f.sig.params.iter().any(|p| p.name == n) || locals.iter().any(|l| matches!(l, Stmt::Local { name, .. } if name == n));
+    names.iter().any(|n| !own(n) && bare.as_ref().is_none_or(|b| b.contains(n.as_str())))
+}
+
+fn collect_bare_names(s: &Stmt, out: &mut HashSet<String>) {
+    fn expr(e: &Expr, out: &mut HashSet<String>) {
+        if let ExprKind::Var(n) | ExprKind::ArrayAccess(n, _) | ExprKind::Call(n, _) = &e.kind {
+            out.insert(n.clone());
+        }
+        for c in e.children() {
+            expr(c, out);
+        }
+    }
+    fn sets(s: &Stmt, out: &mut HashSet<String>) {
+        match s {
+            Stmt::Set { name, .. } => {
+                out.insert(name.clone());
+            }
+            Stmt::If { branches, else_branch, .. } | Stmt::StaticIf { branches, else_branch, .. } => {
+                branches.iter().flat_map(|(_, b)| b).chain(else_branch.iter().flatten()).for_each(|s| sets(s, out));
+            }
+            Stmt::Loop { body, .. } => body.iter().for_each(|s| sets(s, out)),
+            Stmt::Debug { stmt, .. } => sets(stmt, out),
+            _ => {}
+        }
+    }
+    sets(s, out);
+    let (mut exprs, mut calls) = (Vec::new(), Vec::new());
+    stmts_exprs(std::slice::from_ref(s), &mut exprs, &mut calls);
+    out.extend(calls.into_iter().map(|(n, _)| n.to_string()));
+    for e in exprs {
+        expr(e, out);
+    }
+}
+
+fn check_function(f: &FunctionDecl, bare: Option<&BareMembers>, diags: &mut Vec<Diagnostic>) {
     let mut seen: HashMap<String, usize> = HashMap::new();
     for p in &f.sig.params {
         seen.insert(p.name.clone(), f.sig.line);
@@ -445,6 +516,10 @@ fn check_function(f: &FunctionDecl, diags: &mut Vec<Diagnostic>) {
     let mut used = HashSet::new();
     for s in &f.body {
         collect_used_vars_stmt(s, &mut used);
+    }
+    let implied = bare.is_some_and(|b| locals.iter().any(|l| matches!(l, Stmt::Local { name, .. } if name == "this")) && names_bare_member(f, &locals, b));
+    if implied {
+        used.insert("this".into());
     }
 
     // Locals said unused: their sets aren't said again (one thing, one problem).
@@ -473,7 +548,7 @@ fn check_function(f: &FunctionDecl, diags: &mut Vec<Diagnostic>) {
         }
     }
 
-    check_assignments(f, &locals, &unused, diags);
+    check_assignments(f, &locals, &unused, implied, diags);
     check_stmts(&f.body, diags);
 
     if f.sig.returns.is_some() && !contains_return(&f.body) {
@@ -491,7 +566,7 @@ fn check_function(f: &FunctionDecl, diags: &mut Vec<Diagnostic>) {
 /// nothing reads after (only sets to it, reading it, read it). A
 /// handle's set to null isn't one: it lets the object's id go (the
 /// game's leak of a local left holding a handle).
-fn check_assignments(f: &FunctionDecl, locals: &[&Stmt], unused: &HashSet<&str>, diags: &mut Vec<Diagnostic>) {
+fn check_assignments(f: &FunctionDecl, locals: &[&Stmt], unused: &HashSet<&str>, implied: bool, diags: &mut Vec<Diagnostic>) {
     let mut types: HashMap<&str, &str> = f.sig.params.iter().map(|p| (p.name.as_str(), p.type_name.as_str())).collect();
     for l in locals {
         if let Stmt::Local { name, type_name, .. } = l {
@@ -506,7 +581,7 @@ fn check_assignments(f: &FunctionDecl, locals: &[&Stmt], unused: &HashSet<&str>,
     }
     for (name, line, null) in sets {
         let Some(t) = types.get(name.as_str()) else { continue };
-        if unused.contains(name.as_str()) {
+        if unused.contains(name.as_str()) || (implied && name == "this") {
             continue;
         }
         let handle = !matches!(*t, "integer" | "real" | "boolean" | "string" | "code");
@@ -523,6 +598,9 @@ fn count_reads_stmt(s: &Stmt, all: &mut HashMap<String, usize>, own: &mut HashMa
     fn expr(e: &Expr, out: &mut HashMap<String, usize>) {
         if let ExprKind::Var(n) | ExprKind::ArrayAccess(n, _) = &e.kind {
             *out.entry(n.clone()).or_default() += 1;
+        }
+        if matches!(e.kind, ExprKind::This) {
+            *out.entry("this".into()).or_default() += 1;
         }
         for c in e.children() {
             expr(c, out);
@@ -724,6 +802,10 @@ fn collect_used_vars(e: &Expr, used: &mut HashSet<String>) {
                 collect_used_vars(a, used);
             }
         }
+        // A static method's local `this`, read by its keyword.
+        ExprKind::This => {
+            used.insert("this".into());
+        }
         ExprKind::Unary(_, inner) => collect_used_vars(inner, used),
         ExprKind::Binary(l, _, r) => {
             collect_used_vars(l, used);
@@ -740,7 +822,6 @@ fn collect_used_vars(e: &Expr, used: &mut HashSet<String>) {
         | ExprKind::BoolLiteral(_)
         | ExprKind::Null
         | ExprKind::FuncRef(_)
-        | ExprKind::This
         | ExprKind::ThisType
         | ExprKind::Super => {}
     }

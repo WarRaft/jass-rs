@@ -472,3 +472,24 @@ fn a_value_nothing_reads_is_marked() {
     let lines: Vec<usize> = diags.iter().filter(|d| d.rule == rule::UNUSED_ASSIGNMENT).map(|d| d.line).collect();
     assert_eq!(lines, vec![4, 5]);
 }
+
+/// A static method's local `this` is read by the keyword, and by a member
+/// named bare (it's whose member it is).
+#[test]
+fn a_local_this_read_by_its_keyword_or_a_bare_member_is_used() {
+    let lint_src = |src: &str| lint(&Parser::parse_str_with(src, crate::Dialect::VJass).expect("source should parse"));
+    let unused = |body: &str| -> Vec<String> {
+        let src = format!("struct S\n integer x\n static integer n = 0\n method go takes nothing returns nothing\n endmethod\n static method create takes nothing returns thistype\n local thistype this = allocate()\n{body}\n return 0\n endmethod\nendstruct\n");
+        lint_src(&src).into_iter().filter(|d| d.rule == rule::UNUSED_LOCAL || d.rule == rule::UNUSED_ASSIGNMENT).map(|d| d.message).collect()
+    };
+    for body in ["return this", "set this.x = 1", "set .x = 1", "set x = 1", "call go()", "call this.go()", "if x == 1 then\n endif", "set this = allocate()\n set x = 1", "set this = 1\n return this"] {
+        assert_eq!(unused(body), Vec::<String>::new(), "{body}");
+    }
+    // Neither is it named nor a member of its: unused.
+    for body in ["", "set n = 1", "call S.create()"] {
+        assert_eq!(unused(body), vec!["unused local variable 'this'".to_string()], "{body}");
+    }
+    // A parent's member may be the name.
+    let diags = lint_src("struct B extends A\n static method f takes nothing returns nothing\n local thistype this = 1\n set y = 2\n endmethod\nendstruct\n");
+    assert!(diags.iter().all(|d| d.rule != rule::UNUSED_LOCAL), "{diags:?}");
+}
