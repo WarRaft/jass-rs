@@ -103,19 +103,28 @@ pub fn doc_of_post(text: &str) -> String {
 
 /// Declarations given: `(name, Some(declaration))` added or changed,
 /// `(name, None)` gone (its post no longer says it), each text a doc
-/// comment's ([`doc_of_post`] of a post's). What's made of the base is
-/// made again.
-pub fn add(site: &str, given: impl IntoIterator<Item = (String, Option<Declaration>)>) {
+/// comment's ([`doc_of_post`] of a post's). The names whose declarations
+/// are other than before; some, or another site: what's made of the base
+/// is made again.
+pub fn add(site: &str, given: impl IntoIterator<Item = (String, Option<Declaration>)>) -> Vec<String> {
     let mut w = BASE.write().unwrap();
     let old = w.get_or_insert_with(|| Arc::new(first()));
+    let site = site.trim_end_matches('/');
+    let given: Vec<_> = given.into_iter().filter(|(name, d)| old.by_name.get(name) != d.as_ref()).collect();
+    if given.is_empty() && old.site == site {
+        return Vec::new();
+    }
     let mut by_name = old.by_name.clone();
+    let mut changed = Vec::new();
     for (name, d) in given {
+        changed.push(name.clone());
         match d {
             Some(d) => by_name.insert(name, d),
             None => by_name.remove(&name),
         };
     }
-    *w = Some(Arc::new(Base { site: site.trim_end_matches('/').to_string(), by_name, generation: old.generation + 1 }));
+    *w = Some(Arc::new(Base { site: site.to_string(), by_name, generation: old.generation + 1 }));
+    changed
 }
 
 static WANTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
