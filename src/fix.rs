@@ -79,7 +79,7 @@ pub const FIXES: &[FixKind] = &[
         name: "boolean-compare",
         strict: true,
         rule: None,
-        does: "a boolean compared with true, false or null written as itself (`x == true`, `x != false`, `x != null`) or `not` it (`x == false`, `x != true`, `x == null`), `boolean-compare`'s",
+        does: "a boolean compared with true, false or null written as itself (`x == true`, `x != false`, `x != null`) or `not` it (`x == false`, `x != true`, `x == null`); one negated twice (`not (not x)`) as itself; `boolean-compare`'s",
     },
     FixKind {
         name: "life-405",
@@ -212,6 +212,25 @@ pub fn fix_with(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, outs
     // Again while something changes: a set gone may leave its local unused.
     for _ in 0..8 {
         let before = out.text.clone();
+        // What says a boolean or a unit's life in more words, written
+        // shorter (`boolean-compare`, `life-405`): they change the tree on
+        // purpose, so what the rest must keep is what they leave.
+        for (name, apply) in [("life-405", crate::alive::apply as fn(&str, Dialect) -> (String, usize)), ("boolean-compare", crate::boolean::apply)] {
+            let Some(kind) = kind(name) else { continue };
+            // UnitAlive is common.ai's: not in a strict file (the build declares it elsewhere).
+            if !on(kind) || (name == "life-405" && dialect == Dialect::Strict) {
+                continue;
+            }
+            let (text, n) = apply(&out.text, dialect);
+            if n > 0 && let Some(m) = meaning(&text, dialect, &[]) {
+                want = m;
+                out.text = text;
+                match out.counts.iter_mut().find(|(k, _)| *k == name) {
+                    Some((_, c)) => *c += n,
+                    None => out.counts.push((name, n)),
+                }
+            }
+        }
         for kind in FIXES {
             if (!kind.strict && dialect == Dialect::Strict) || !on(kind) {
                 continue;
@@ -1537,8 +1556,9 @@ fn ifs(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, p
                         }
                     };
                     let how = match &cond.kind {
-                        ExprKind::Unary(crate::ast::UnaryOp::Not, _) if toks.iter().any(|t| (t.line, t.col) == (cond.span.start_line, cond.span.start_col) && t.kind == TokenKind::Keyword(Kw::Not)) => {
-                            chars.extend(s..text.blank_after(s + 3));
+                        _ if let Some((_, (l, c))) = negated(cond, toks) => {
+                            let at = text.at(l, c);
+                            chars.extend(at..text.blank_after(at + 3));
                             Inv::Unnot
                         }
                         ExprKind::Binary(a, op, b) if flip(*op, a, b).is_some() => {
@@ -1603,9 +1623,20 @@ fn file_types(program: &crate::ast::Program) -> (HashMap<String, String>, HashMa
 /// returning false `not E and ...` (`E` turned round as `empty-then`
 /// turns it), one returning true `E or ...`; `and true`, `or false` left
 /// out. `or` binds tighter than `and`: only an `and` in an `or` is put in
+/// A condition that is a `not`: its operand and where its `not` is,
+/// through parentheses of its own around it (World Editor's
+/// `( not ( X ) )` too). What `empty-then` and `condition-chain` take
+/// off a `not` by, one reading for both.
+fn negated<'a>(e: &'a crate::ast::Expr, toks: &[&Token]) -> Option<(&'a crate::ast::Expr, (usize, usize))> {
+    let crate::ast::ExprKind::Unary(crate::ast::UnaryOp::Not, x) = &e.kind else { return None };
+    let (from, to) = ((e.span.start_line, e.span.start_col), (x.span.start_line, x.span.start_col));
+    let t = toks.iter().filter(|t| (t.line, t.col) >= from && (t.line, t.col) < to && t.kind == TokenKind::Keyword(Kw::Not)).last()?;
+    Some((x, (t.line, t.col)))
+}
+
 /// parentheses.
 fn chains(src: &str, toks: &[&Token], comments: &[Span], text: &Text, program: &crate::ast::Program, read: &Read) -> Vec<Place> {
-    use crate::ast::{BinOp, Expr, ExprKind, Stmt, UnaryOp};
+    use crate::ast::{BinOp, Expr, ExprKind, Stmt};
     #[derive(Clone, Copy, PartialEq)]
     enum Top {
         Atom,
@@ -1667,9 +1698,8 @@ fn chains(src: &str, toks: &[&Token], comments: &[Span], text: &Text, program: &
                 hows.push((true, Inv::Wrap));
                 continue;
             }
-            let not_kw = toks.iter().any(|t| (t.line, t.col) == (c.span.start_line, c.span.start_col) && t.kind == TokenKind::Keyword(Kw::Not));
             let (t, how) = match &c.kind {
-                ExprKind::Unary(UnaryOp::Not, x) if not_kw && !own(c) => ((src_of(x), top(x)), Inv::Unnot),
+                _ if let Some((x, _)) = negated(c, toks) => ((src_of(x), top(x)), Inv::Unnot),
                 ExprKind::Binary(a, op, b) if !own(c) && flip(*op, a, b).is_some() => ((format!("{} {} {}", src_of(a), flip(*op, a, b).expect("just checked"), src_of(b)), Top::Atom), Inv::Flip),
                 ExprKind::Var(_) | ExprKind::Call(..) | ExprKind::ArrayAccess(..) => ((format!("not {}", src_of(c)), Top::Atom), Inv::Wrap),
                 _ if own(c) => ((format!("not {}", src_of(c)), Top::Atom), Inv::Wrap),

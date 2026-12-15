@@ -422,3 +422,21 @@ fn a_wrapper_is_called_as_what_it_passes_on() {
     assert_eq!(operator(&format!("{head}function F takes nothing returns nothing\n    image m = null\n    ShowImage(GetLastCreatedImage(), true)\nendfunction\n"), &ws), format!("{head}function F takes nothing returns nothing\n    image m = null\n    ShowImage(GetLastCreatedImage(), true)\nendfunction\n"));
     assert_eq!(fixed_with(&ws, "    ShowImage(GetLastCreatedImage(), true)"), same("    ShowImage(m, true)"));
 }
+
+#[test]
+fn world_editors_parenthesised_not_comes_off_once() {
+    // World Editor's own: `if ( not ( C ) ) then return false`: C, not `not ( not ( C ) )`.
+    let src = "function C takes nothing returns boolean\n    if ( not ( GetUnitTypeId(GetTriggerUnit()) == 'e001' ) ) then\n        return false\n    endif\n    if ( not ( udg_On ) ) then\n        return false\n    endif\n    return true\nendfunction\n";
+    assert_eq!(chain(src, Dialect::Strict), "function C takes nothing returns boolean\n    return ( GetUnitTypeId(GetTriggerUnit()) == 'e001' ) and ( udg_On )\nendfunction\n");
+    assert_eq!(text(src, Dialect::Strict), "function C takes nothing returns boolean\n    return GetUnitTypeId(GetTriggerUnit()) == 'e001' and udg_On\nendfunction\n");
+    // And as empty-then turns an if round.
+    let src = "function F takes nothing returns nothing\n    if ( not ( udg_On ) ) then\n    else\n        call KillUnit(null)\n    endif\nendfunction\n";
+    assert_eq!(text(src, Dialect::Strict), "function F takes nothing returns nothing\n    if udg_On then\n        call KillUnit(null)\n    endif\nendfunction\n");
+}
+
+#[test]
+fn a_boolean_negated_twice_is_itself() {
+    // What condition-chain once wrote of World Editor's conditions.
+    let src = "function C takes integer a returns boolean\n    return not ( not ( a == 1 ) ) and not not udg_On or not (not (not udg_Off))\nendfunction\n";
+    assert_eq!(text(src, Dialect::Strict), "function C takes integer a returns boolean\n    return a == 1 and udg_On or not udg_Off\nendfunction\n");
+}

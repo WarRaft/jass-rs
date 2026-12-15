@@ -6,7 +6,9 @@
 //! whose true isn't 1, the same with and without `== true`, in a
 //! condition and a filter too). Its fix ([`apply`]) writes `x`
 //! (`== true`, `!= false`, `!= null`) or `not x` (`== false`, `!= true`,
-//! `== null`), the literal on either side. Against `null` only what's
+//! `== null`), the literal on either side; a boolean negated twice
+//! (`not not x`, World Editor's `not ( not ( x ) )`) is `x` too. Against
+//! `null` only what's
 //! known to be a boolean (a comparison, `and`/`or`/`not`, a boolean
 //! variable or function): a handle against `null` is another thing.
 
@@ -24,6 +26,8 @@ pub struct Found {
     pub value: parser_rs::Span,
     pub negate: bool,
     pub wrap: bool,
+    /// `not not x`, not a comparison.
+    pub double: bool,
 }
 
 /// The file's globals' types and functions' return types.
@@ -83,6 +87,12 @@ fn literal(e: &Expr) -> Option<(bool, bool)> {
 }
 
 fn check<'a>(e: &'a Expr, scope: &Scope, file: &File) -> Option<(&'a Expr, bool)> {
+    // `not not x`, `not (not (x))` (parentheses aren't nodes): x.
+    if let ExprKind::Unary(UnaryOp::Not, inner) = &e.kind
+        && let ExprKind::Unary(UnaryOp::Not, x) = &inner.kind
+    {
+        return Some((x, false));
+    }
     let ExprKind::Binary(a, op @ (BinOp::Eq | BinOp::NotEq), b) = &e.kind else { return None };
     let (x, (value, null)) = match (literal(a), literal(b)) {
         (None, Some(l)) => (&**a, l),
@@ -104,7 +114,7 @@ pub fn found(program: &Program) -> Vec<Found> {
     crate::walk::roots(program, &mut |root, scope| {
         crate::walk::exprs(root, false, &mut |e, tight| match check(e, scope, &file) {
             Some((x, negate)) => {
-                out.push(Found { span: e.span, value: x.span, negate, wrap: tight });
+                out.push(Found { span: e.span, value: x.span, negate, wrap: tight, double: matches!(e.kind, ExprKind::Unary(..)) });
                 false
             }
             None => true,
@@ -119,7 +129,8 @@ pub fn lint(program: &Program) -> Vec<parser_rs::Diagnostic> {
         .into_iter()
         .map(|f| {
             let what = if f.negate { "`not` it" } else { "it" };
-            parser_rs::Diagnostic::warning(parser_rs::rule::BOOLEAN_COMPARE, format!("a boolean compared with true, false or null: {what} says the same"), f.span.start_line).at(f.span)
+            let message = if f.double { "a boolean negated twice: it says the same".to_string() } else { format!("a boolean compared with true, false or null: {what} says the same") };
+            parser_rs::Diagnostic::warning(parser_rs::rule::BOOLEAN_COMPARE, message, f.span.start_line).at(f.span)
         })
         .collect()
 }
