@@ -127,15 +127,18 @@ fn a_value_nothing_reads_goes_then_its_local() {
 }
 
 #[test]
-fn a_value_set_by_a_call_that_does_something_stays() {
+fn a_value_set_by_a_call_that_does_something_leaves_the_call() {
     let src = "function F takes nothing returns nothing\n    local unit u\n    set u = CreateUnit(Player(0), 'hfoo', 0., 0., 0.)\nendfunction\n";
-    assert_eq!(text(src, Dialect::Strict), src);
+    assert_eq!(text(src, Dialect::Strict), "function F takes nothing returns nothing\n    call CreateUnit(Player(0), 'hfoo', 0., 0., 0.)\nendfunction\n");
 }
 
 #[test]
-fn a_locals_name_named_anywhere_in_its_function_keeps_it() {
+fn a_members_name_isnt_the_local() {
     let src = "struct S\n    integer x\n    method m takes nothing returns nothing\n        local integer x = 0\n        set this.x = 1\n    endmethod\nendstruct\n";
-    assert!(text(src, Dialect::VJass).contains("integer x = 0"));
+    assert!(!text(src, Dialect::VJass).contains("integer x = 0"));
+    // `this` may be meant by a bare member: stays.
+    let src = "struct S\n    integer x\n    static method m takes nothing returns nothing\n        local S this = 1\n        set x = 1\n    endmethod\nendstruct\n";
+    assert!(text(src, Dialect::VJass).contains("S this = 1"));
     // Not named, in a method: gone.
     let src = "struct S\n    method m takes nothing returns nothing\n        local integer y\n    endmethod\nendstruct\n";
     assert_eq!(text(src, Dialect::VJass), "struct S\n    method m\n    endmethod\nendstruct\n");
@@ -439,4 +442,29 @@ fn a_boolean_negated_twice_is_itself() {
     // What condition-chain once wrote of World Editor's conditions.
     let src = "function C takes integer a returns boolean\n    return not ( not ( a == 1 ) ) and not not udg_On or not (not (not udg_Off))\nendfunction\n";
     assert_eq!(text(src, Dialect::Strict), "function C takes integer a returns boolean\n    return a == 1 and udg_On or not udg_Off\nendfunction\n");
+}
+
+/// What JassHelper leaves of an empty `onPeriodic`: its arguments read
+/// from globals it always sets.
+#[test]
+fn jasshelpers_arguments_unread_go() {
+    let src = "globals\n    integer f__arg_this\nendglobals\nfunction A takes nothing returns boolean\nlocal integer this=f__arg_this\n    return true\nendfunction\n";
+    assert!(!text(src, Dialect::Strict).contains("local"));
+}
+
+/// A local nothing reads, its value a call that does something: the call
+/// stays alone, its null goes.
+#[test]
+fn an_unread_local_leaves_its_call() {
+    let src = "function Make takes nothing returns unit\n    return CreateUnit(Player(0), 'hfoo', 0., 0., 0.)\nendfunction\nfunction F takes boolean b returns nothing\n    local unit u\n    if b then\n        set u = Make() // one\n    endif\n    set u = null\nendfunction\n";
+    let out = text(src, Dialect::Strict);
+    assert!(out.ends_with("returns nothing\n    if b then\n        call Make() // one\n    endif\nendfunction\n"), "{out}");
+    // Declared with it: a call before another local isn't JASS.
+    let src = "native Make takes nothing returns unit\nfunction F takes nothing returns integer\n    local unit u = Make()\n    local integer i = 1\n    return i\nendfunction\n";
+    assert_eq!(text(src, Dialect::Strict), src);
+    let src = "native Make takes nothing returns unit\nfunction F takes nothing returns nothing\n    local unit u = Make()\nendfunction\n";
+    assert_eq!(text(src, Dialect::Strict), src.replace("local unit u =", "call"));
+    // A value that only may stop the thread: not a call for nothing.
+    let src = "globals\n    integer array m\nendglobals\nfunction R takes integer a returns integer\n    return m[a]\nendfunction\nfunction F takes integer a returns nothing\n    local integer v = R(a)\nendfunction\n";
+    assert_eq!(text(src, Dialect::Strict), src);
 }

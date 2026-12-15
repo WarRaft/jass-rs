@@ -24,8 +24,10 @@ pub enum Effect {
     Read,
     /// Makes an object and gives it, nothing else (`Location`, `CreateGroup`).
     Create,
-    /// Changes the game's state (`SetUnitX`, `GetRandomInt`'s seed), or
-    /// may stop the thread (an unset variable read, a division by zero).
+    /// Changes nothing, but may stop the thread (an unset variable read, a
+    /// division by zero, an array's index perhaps negative).
+    Stop,
+    /// Changes the game's state (`SetUnitX`, `GetRandomInt`'s seed).
     Write,
     /// May give the thread up or run other code (`TriggerSleepAction`,
     /// `ExecuteFunc`, `TriggerEvaluate`).
@@ -33,7 +35,7 @@ pub enum Effect {
 }
 
 impl Effect {
-    pub const KINDS: [(&'static str, Effect); 4] = [("read", Effect::Read), ("create", Effect::Create), ("write", Effect::Write), ("wait", Effect::Wait)];
+    pub const KINDS: [(&'static str, Effect); 5] = [("read", Effect::Read), ("create", Effect::Create), ("stop", Effect::Stop), ("write", Effect::Write), ("wait", Effect::Wait)];
 
     /// `@effect`'s word for it (`pure` for [`Effect::Pure`], said by `@pure`).
     pub fn name(self) -> &'static str {
@@ -41,6 +43,7 @@ impl Effect {
             Effect::Pure => "pure",
             Effect::Read => "read",
             Effect::Create => "create",
+            Effect::Stop => "stop",
             Effect::Write => "write",
             Effect::Wait => "wait",
         }
@@ -172,6 +175,13 @@ impl<A: World + ?Sized, B: World + ?Sized> World for Over<'_, A, B> {
     }
 }
 
+/// Is a global set whenever it's read: a constant, an array, one given a
+/// value where declared, an argument of JassHelper's (`f__arg_this`: set
+/// before each evaluation of the function that reads it).
+fn always_set(g: &crate::ast::GlobalDecl) -> bool {
+    g.is_constant || g.is_array || g.initializer.is_some() || g.name.starts_with("f__arg_")
+}
+
 /// A program's own functions and globals, over `outer`: each function's
 /// effect from its doc comment (`src` given) or its code.
 pub struct Code<'a> {
@@ -200,11 +210,11 @@ impl<'a> Code<'a> {
                 match item {
                     TopLevel::Globals(gs) => {
                         for g in gs {
-                            code.globals.insert(g.name.clone(), g.is_constant || g.is_array || g.initializer.is_some());
+                            code.globals.insert(g.name.clone(), always_set(g));
                         }
                     }
                     TopLevel::Global(g) => {
-                        code.globals.insert(g.name.clone(), g.is_constant || g.is_array || g.initializer.is_some());
+                        code.globals.insert(g.name.clone(), always_set(g));
                     }
                     TopLevel::Native(sig) => {
                         let said = src.and_then(|s| crate::doc::comment_above_in(s, sig.line)).and_then(|c| Effect::said(&crate::doc::parse(&c)));
@@ -403,7 +413,7 @@ fn stmt_effect(st: &Stmt, scope: &mut Scope, world: &dyn World) -> Effect {
                 e = e.max(index_effect(i, scope, world));
             }
             if op.is_some() && !scope.set.contains(name) {
-                e = Effect::Write;
+                e = e.max(Effect::Stop);
             }
             if index.is_none() {
                 scope.set.insert(name.clone());
@@ -423,6 +433,9 @@ fn stmt_effect(st: &Stmt, scope: &mut Scope, world: &dyn World) -> Effect {
             e
         }
         Stmt::Return { value, .. } => value.as_ref().map_or(Effect::Pure, |v| expr_effect(v, scope, world)),
+        // Run once: what comes first leaves it (the typecasts' `loop return
+        // i endloop`).
+        Stmt::Loop { body, .. } if matches!(body.first(), Some(Stmt::Return { .. })) => stmt_effect(&body[0], scope, world),
         // A loop may not end; the rest isn't worked out.
         _ => Effect::Write,
     }
@@ -445,11 +458,11 @@ fn index_effect(i: &Expr, scope: &Scope, world: &dyn World) -> Effect {
     match i.kind {
         ExprKind::IntLiteral(n) if n >= 0 => Effect::Pure,
         _ if never_negative(i, &scope.nonneg) => expr_effect(i, scope, world),
-        _ => expr_effect(i, scope, world).max(Effect::Write),
+        _ => expr_effect(i, scope, world).max(Effect::Stop),
     }
 }
 
-/// What reading `e` does: a call's effect, a global's read, or `write`
+/// What reading `e` does: a call's effect, a global's read, or `stop`
 /// when it may stop the thread (a variable perhaps unset, a division by
 /// what may be zero).
 pub fn expr_effect(e: &Expr, scope: &Scope, world: &dyn World) -> Effect {
@@ -457,11 +470,11 @@ pub fn expr_effect(e: &Expr, scope: &Scope, world: &dyn World) -> Effect {
         ExprKind::IntLiteral(_) | ExprKind::RealLiteral(_) | ExprKind::StringLiteral(_) | ExprKind::BoolLiteral(_) | ExprKind::Null | ExprKind::FuncRef(_) => Effect::Pure,
         ExprKind::Var(n) => {
             if scope.own.contains(n) {
-                if scope.set.contains(n) { Effect::Pure } else { Effect::Write }
+                if scope.set.contains(n) { Effect::Pure } else { Effect::Stop }
             } else {
                 match world.global_set(n) {
                     Some(true) => Effect::Read,
-                    _ => Effect::Write,
+                    _ => Effect::Stop,
                 }
             }
         }
@@ -474,7 +487,7 @@ pub fn expr_effect(e: &Expr, scope: &Scope, world: &dyn World) -> Effect {
         ExprKind::Binary(a, op, b) => {
             let mut e = expr_effect(a, scope, world).max(expr_effect(b, scope, world));
             if matches!(op, BinOp::Div | BinOp::Mod) && !nonzero(b) {
-                e = e.max(Effect::Write);
+                e = e.max(Effect::Stop);
             }
             e
         }
@@ -483,7 +496,7 @@ pub fn expr_effect(e: &Expr, scope: &Scope, world: &dyn World) -> Effect {
 }
 
 /// A literal that isn't zero.
-fn nonzero(e: &Expr) -> bool {
+pub(crate) fn nonzero(e: &Expr) -> bool {
     match e.kind {
         ExprKind::IntLiteral(n) => n != 0,
         ExprKind::RealLiteral(r) => r != 0.0,

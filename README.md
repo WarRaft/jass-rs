@@ -927,12 +927,15 @@ all of them, and the fixes that read the program (`empty-if`,
   would run together (`if(a)then` → `if a then`, `x)and(y` →
   `x and y`). `empty-then`'s `not (` gets one too (`if(` → `if not (`).
 - **An unused set** (`unused-set`): a value set to a local or a
-  parameter that nothing reads after (it's named only by sets to it and
-  what they set it to; when one of those reads it, all its sets go or
-  none). **An unused local** (`unused-local`): a local of a function's or
-  method's that nothing in it names but its declaration (any token of
-  its name, a member's too, keeps it). Either only when what it sets
-  does at most `@effect read` ([Effects](#effects)), and only a
+  parameter that nothing reads (what sets it aside; when one of those
+  reads it, all its sets go or none). **An unused local**
+  (`unused-local`): the same of a local, gone with its sets. Who reads a
+  variable is one answer, the lint's (`lint::Reads`). Either only when
+  what it sets does at most `@effect read` ([Effects](#effects)); a
+  local's value that's a call doing `write` and up stays alone (`set u =
+  CreateUnit(...)` → `call CreateUnit(...)`; in a declaration only the
+  last local's: a call can't stand before another). One that may only
+  `stop` keeps its local, and the lint's warning. And only a
   statement alone on its line: the line goes, or, with a comment on it,
   the statement and the comment stays. A handle's set to null goes only
   with its local, all its sets and its value: the null lets the
@@ -1028,8 +1031,8 @@ operator (parentheses of their own taken through).
 
 `effect.rs`: what a call does besides its value, the least first:
 `pure` (its value from its arguments), `read` (reads the game, changes
-nothing), `create` (makes an object and gives it), `write` (changes the
-game, or may stop the thread), `wait` (may give the thread up or run
+nothing), `create` (makes an object and gives it), `stop` (changes
+nothing, may stop the thread), `write` (changes the game), `wait` (may give the thread up or run
 other code). Code doing at most `read` can go when nothing reads its
 value (`unused-set`, `unused-local`).
 
@@ -1038,8 +1041,9 @@ value (`unused-set`, `unused-local`).
   that says neither is `write`: it's known once its post says.
 - **Worked out from code:** a function with neither tag, from its body
   (`effect::infer`): its calls' effects, a global set (`write`), a loop
-  (`write`: it may not end), a variable perhaps unset read or a division
-  by what may be zero (`write`: the thread stops). One calling itself
+  (`write`: it may not end; one whose first statement is a `return` runs
+  once), a variable perhaps unset read or a division by what may be zero
+  (`stop`). One calling itself
   stays `write`. Locals set where declared, arrays and parameters are
   set; a local set before, on the way to the read, too.
 - **An array's element** read only reads when its index is never
@@ -1048,10 +1052,10 @@ value (`unused-set`, `unused-local`).
   by a literal above 0; `set i = i + 1` from 0 counts). Checked in the
   game's VM (1.26a, wc3-run `WC3RUN_JASS=0`): an index of 8192 or more
   reads 0 and a write there is dropped, the thread goes on; -1 reads
-  outside the array and the game crashes. Any other index is `write`.
+  outside the array and the game crashes. Any other index is `stop`.
 - **The game's** (`effect::game`): natives by their tags, Blizzard.j's
-  functions by their code, globals set when constant, arrays or given a
-  value; all from `declarations.rs`, **the site's base, not built in**:
+  functions by their code, globals set when constant, arrays, given a
+  value or JassHelper's arguments (`f__arg_this`: `always_set`); all from `declarations.rs`, **the site's base, not built in**:
   whoever has it gives it while running, a part at a time
   (`declarations::add`, each post's text made a doc comment's by
   `doc_of_post`: callouts made jassdoc's tags; one given as none:

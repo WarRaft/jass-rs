@@ -58,7 +58,7 @@ pub const FIXES: &[FixKind] = &[
         name: "unused-local",
         strict: true,
         rule: None,
-        does: "a local its function never names removed, its line with it (a comment there kept), when its value does at most `@effect read`",
+        does: "a local nothing reads removed with what sets it, their lines with it (a comment there kept), when its values do at most `@effect read`; one that's a call changing something stays, alone (`call F()`)",
     },
     FixKind {
         name: "redundant-parentheses",
@@ -242,7 +242,7 @@ pub fn fix_with(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, outs
             }
             // What the fixed text must mean: the program, but for the lines
             // the places take out of it (an unused local's).
-            let old = places.iter().any(|p| !p.gone.is_empty() || p.inv.is_some() || p.chain.is_some() || p.call.is_some()).then(|| tree(&out.text, dialect)).flatten();
+            let old = places.iter().any(|p| !p.gone.is_empty() || p.inv.is_some() || p.chain.is_some() || p.call.is_some() || !p.calls.is_empty()).then(|| tree(&out.text, dialect)).flatten();
             let keeps = |fixed: &str, chosen: &[&Place]| keeps(fixed, dialect, old.as_ref(), &want, chosen);
             let made = |chosen: &[&Place]| apply_edits(&out.text, &edits(&text, chosen));
             let every: Vec<&Place> = places.iter().collect();
@@ -408,7 +408,11 @@ fn keeps(fixed: &str, dialect: Dialect, old: Option<&parser_rs::Node>, want: &st
     let chains: Vec<&(usize, Vec<(bool, Inv)>)> = chosen.iter().filter_map(|p| p.chain.as_ref()).collect();
     let calls: Vec<(Site, &Wrapper)> = chosen.iter().filter_map(|p| p.call.as_ref().map(|(i, o, _)| (*i, &**o))).collect();
     let names: std::collections::HashSet<String> = chosen.iter().find_map(|p| p.call.as_ref().map(|(_, _, n)| (**n).clone())).unwrap_or_default();
+    let called: Vec<usize> = chosen.iter().flat_map(|p| p.calls.iter().copied()).collect();
+    let as_calls = old.filter(|_| !called.is_empty()).map(|t| called_alone(t, &called));
+    let old = as_calls.as_ref().or(old);
     let want = match old {
+        Some(t) if !called.is_empty() => render_inv(t, &gone, &inv),
         Some(t) if !chains.is_empty() || !calls.is_empty() => render_inv(&wrapped(&chained(t, &chains), &calls, &names), &gone, &inv),
         Some(t) if !gone.is_empty() || !inv.is_empty() => render_inv(t, &gone, &inv),
         _ => want.to_string(),
@@ -432,9 +436,13 @@ fn edits(text: &Text, chosen: &[&Place]) -> Vec<Edit> {
 
 /// A place a fix changes: the characters it deletes, and the line of a
 /// local it takes out of the program (`unused-local`'s).
+#[derive(Default)]
 struct Place {
     chars: Vec<usize>,
     gone: Vec<usize>,
+    /// Lines of an unused local (its declaration, its sets) whose value,
+    /// a call, stays as a statement.
+    calls: Vec<usize>,
     /// Characters `from..to` replaced by a text (an operator turned
     /// round, `not (` and `)` put around a condition).
     repl: Vec<(usize, usize, String)>,
@@ -452,8 +460,33 @@ struct Place {
 
 impl From<Vec<usize>> for Place {
     fn from(chars: Vec<usize>) -> Self {
-        Place { chars, gone: Vec::new(), repl: Vec::new(), inv: None, chain: None, call: None }
+        Place { chars, ..Place::default() }
     }
+}
+
+/// `tree` with the locals and sets on `lines` as `unused-local` writes
+/// them: their value, a call, alone.
+fn called_alone(tree: &parser_rs::Node, lines: &[usize]) -> parser_rs::Node {
+    let mut t = tree.clone();
+    fn go(n: &mut parser_rs::Node, lines: &[usize]) {
+        let here = line_of(&n.label).is_some_and(|l| lines.contains(&l));
+        let value = match n.children.last() {
+            Some(c) if here && n.label.starts_with("Local ") => Some(c.clone()),
+            Some(c) if here && n.label.starts_with("Set ") => c.children.first().cloned(),
+            _ => None,
+        };
+        match value {
+            Some(v) => *n = v,
+            None => n.children.iter_mut().for_each(|c| go(c, lines)),
+        }
+    }
+    go(&mut t, lines);
+    t
+}
+
+/// The line a statement's node is of.
+fn line_of(l: &str) -> Option<usize> {
+    l.rsplit_once(" (line ")?.1.strip_suffix(')')?.parse().ok()
 }
 
 /// How `empty-then` turns a condition round.
@@ -492,9 +525,6 @@ fn render_inv(tree: &parser_rs::Node, gone: &[usize], inv: &[(usize, Inv)]) -> S
             Some(at) if l.ends_with(')') => &l[..at],
             _ => l,
         }
-    }
-    fn line_of(l: &str) -> Option<usize> {
-        l.rsplit_once(" (line ")?.1.strip_suffix(')')?.parse().ok()
     }
     fn write(node: &parser_rs::Node, depth: usize, gone: &[usize], inv: &[(usize, Inv)], out: &mut String) {
         out.extend(std::iter::repeat_n(' ', depth));
@@ -580,9 +610,6 @@ fn turn(node: &parser_rs::Node, how: Inv) -> parser_rs::Node {
 /// `tree` with the functions at `chains`' lines as `condition-chain`
 /// writes them: one `return` of their guards' conditions.
 fn chained(tree: &parser_rs::Node, chains: &[&(usize, Vec<(bool, Inv)>)]) -> parser_rs::Node {
-    fn line_of(l: &str) -> Option<usize> {
-        l.rsplit_once(" (line ")?.1.strip_suffix(')')?.parse().ok()
-    }
     let mut t = tree.clone();
     fn go(n: &mut parser_rs::Node, chains: &[&(usize, Vec<(bool, Inv)>)]) {
         if n.label.starts_with("Function ")
@@ -963,13 +990,8 @@ fn steps(e: &crate::ast::Expr, w: &Wrapper, scope: &crate::effect::Scope, world:
         ExprKind::Binary(a, op, b) => {
             steps(a, w, scope, world, out);
             steps(b, w, scope, world, out);
-            let nonzero = match b.kind {
-                ExprKind::IntLiteral(n) => n != 0,
-                ExprKind::RealLiteral(r) => r != 0.0,
-                _ => false,
-            };
-            if matches!(op, BinOp::Div | BinOp::Mod) && !nonzero {
-                out.push((None, Effect::Write));
+            if matches!(op, BinOp::Div | BinOp::Mod) && !crate::effect::nonzero(b) {
+                out.push((None, Effect::Stop));
             }
         }
         _ => {}
@@ -1212,7 +1234,7 @@ fn wrapper_places(src: &str, toks: &[&Token], text: &Text, program: &crate::ast:
         }
         let spans: Vec<(usize, usize)> = args.iter().map(|a| (at(a.span.start_line, a.span.start_col), at(a.span.end_line, a.span.end_col))).collect();
         let (repl, whole) = edits(w, start, end, &spans, false);
-        out.push((Place { chars: Vec::new(), gone: Vec::new(), repl, inv: None, chain: None, call: Some((Site::Expr(i), w.clone(), names.clone())) }, whole, (start, end)));
+        out.push((Place { repl, call: Some((Site::Expr(i), w.clone(), names.clone())), ..Place::default() }, whole, (start, end)));
     }
     for st in &stmts_found {
         let Stmt::Call { name, args, line, .. } = st else { continue };
@@ -1223,7 +1245,7 @@ fn wrapper_places(src: &str, toks: &[&Token], text: &Text, program: &crate::ast:
         let (start, end) = (at(*line, toks[first + k].col), at(toks[close].end_line, toks[close].end_col));
         let spans: Vec<(usize, usize)> = args.iter().map(|a| (at(a.span.start_line, a.span.start_col), at(a.span.end_line, a.span.end_col))).collect();
         let (repl, whole) = edits(w, start, end, &spans, true);
-        out.push((Place { chars: Vec::new(), gone: Vec::new(), repl, inv: None, chain: None, call: Some((Site::Stmt(*line), w.clone(), names.clone())) }, whole, (start, end)));
+        out.push((Place { repl, call: Some((Site::Stmt(*line), w.clone(), names.clone())), ..Place::default() }, whole, (start, end)));
     }
     // One in a call written as a whole: next time.
     let wholes: Vec<(usize, usize)> = out.iter().filter(|(_, w, _)| *w).map(|(_, _, s)| *s).collect();
@@ -1295,7 +1317,7 @@ fn places_in(name: &str, src: &str, text: &Text, dialect: Dialect, read: &Read) 
     let toks: Vec<&Token> = lexed.tokens.iter().filter(|t| !matches!(t.kind, TokenKind::Eof)).collect();
     if name == "unused-local" || name == "unused-set" {
         let Some(program) = read.program(src, dialect) else { return Vec::new() };
-        return dead(name, src, &toks, &lexed.comments, text, program, read);
+        return dead(name, src, &toks, &lexed.comments, text, program, read, matches!(dialect, Dialect::Strict | Dialect::JassVm));
     }
     if name == "redundant-null" {
         let Some(program) = read.program(src, dialect) else { return Vec::new() };
@@ -1326,13 +1348,14 @@ fn places_in(name: &str, src: &str, text: &Text, dialect: Dialect, read: &Read) 
     found.into_iter().map(Place::from).collect()
 }
 
-/// What code nothing reads leaves: `unused-local`'s locals its function
-/// never names but where declared, `unused-set`'s values set to a local
-/// (a parameter) nothing reads; each whose value does at most
-/// [`Effect::Read`]. Each is a statement alone on its line (a comment
+/// What code nothing reads leaves: `unused-local`'s locals and
+/// `unused-set`'s values set to a local (a parameter) nothing reads, as
+/// the lint has it ([`crate::lint::Reads`]); each whose value does at
+/// most [`Effect::Read`], or, a local's, is a call: the call stays.
+/// `plain`: JASS with no structs (else `this` may be meant unnamed). Each is a statement alone on its line (a comment
 /// there kept, the line with it), in a function of the file (a method's
 /// isn't worked out).
-fn dead(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, program: &crate::ast::Program, read: &Read) -> Vec<Place> {
+fn dead(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, program: &crate::ast::Program, read: &Read, plain: bool) -> Vec<Place> {
     use crate::ast::Stmt;
     use crate::effect::{Code, Scope, expr_effect, game};
     let mut found = Vec::new();
@@ -1357,13 +1380,10 @@ fn dead(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, 
         for (st, _) in &stmts {
             *lines.entry(stmt_line(st)).or_default() += 1;
         }
-        let mut counts: HashMap<&str, usize> = HashMap::new();
-        for t in own {
-            if let TokenKind::Ident(x) = &t.kind {
-                *counts.entry(x.as_str()).or_default() += 1;
-            }
-        }
-        let named = |n: &str| counts.get(n).copied().unwrap_or(0);
+        // Who reads a local: the lint's answer (`unused-local`,
+        // `unused-assignment`), no other.
+        let reads = crate::lint::Reads::of(f);
+        let last_local = stmts.iter().filter(|(s, _)| matches!(s, Stmt::Local { .. })).map(|(s, _)| stmt_line(s)).max();
         // Each variable's sets, with the scope before each.
         let mut sets_of: HashMap<&str, Vec<(&Stmt, &Scope)>> = HashMap::new();
         for (st, at) in &stmts {
@@ -1377,35 +1397,36 @@ fn dead(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, 
                 continue;
             }
             let ok = |e: &crate::ast::Expr| expr_effect(e, scope, &world).droppable();
-            // A local only set (never read) goes with its sets.
+            // A local only set (never read) goes with its sets. A value
+            // that does something is kept as a call, the local not.
             let mut with_sets: Vec<usize> = Vec::new();
+            let mut calls: Vec<usize> = Vec::new();
             let go = match (name, st) {
-                ("unused-local", Stmt::Local { name: v, initializer, .. }) if named(v) == 1 => initializer.as_ref().is_none_or(ok),
-                ("unused-local", Stmt::Local { name: v, initializer, .. }) => {
+                ("unused-local", Stmt::Local { name: v, initializer, .. }) if reads.only_its_sets(v) && (plain || v != "this") => {
                     let with: &[(&Stmt, &Scope)] = sets_of.get(v.as_str()).map_or(&[], |l| l.as_slice());
-                    let mut inside = 0;
-                    let mut all = initializer.as_ref().is_none_or(ok);
+                    let mut keep = |e: &crate::ast::Expr, at: &Scope, line: usize| {
+                        let effect = expr_effect(e, at, &world);
+                        let call = effect >= crate::effect::Effect::Write && matches!(e.kind, crate::ast::ExprKind::Call(..)) && mentions(e, v) == 0;
+                        if call {
+                            calls.push(line);
+                        }
+                        call || effect.droppable()
+                    };
+                    // A call can't stand before another local (the game's JASS).
+                    let mut all = initializer.as_ref().is_none_or(|e| keep(e, scope, line) && (expr_effect(e, scope, &world).droppable() || last_local == Some(line)));
                     for (s, at) in with {
-                        let Stmt::Set { index, value, .. } = s else { continue };
-                        inside += 1 + index.as_ref().map_or(0, |i| mentions(i, v)) + mentions(value, v);
-                        let ok = |e: &crate::ast::Expr| expr_effect(e, at, &world).droppable();
-                        all &= ok(value) && index.as_ref().is_none_or(ok) && lines[&stmt_line(s)] == 1;
-                        with_sets.push(stmt_line(s));
+                        let Stmt::Set { index, op, value, .. } = s else { continue };
+                        let l = stmt_line(s);
+                        all &= index.as_ref().is_none_or(|i| expr_effect(i, at, &world).droppable()) && lines[&l] == 1;
+                        all &= keep(value, at, l) && (op.is_none() || expr_effect(value, at, &world).droppable());
+                        with_sets.push(l);
                     }
-                    all && !with.is_empty() && named(v) == 1 + inside
+                    all
                 }
                 ("unused-set", Stmt::Set { name: v, index, value, .. }) if scope.own.contains(v) => {
-                    // Every other place it's named: a set to it, or in what one sets it to.
                     let with: &[(&Stmt, &Scope)] = sets_of.get(v.as_str()).map_or(&[], |l| l.as_slice());
                     let sets: Vec<&Stmt> = with.iter().map(|(s, _)| *s).collect();
-                    let mut inside = 0;
-                    for s in &sets {
-                        if let Stmt::Set { index, value, .. } = s {
-                            inside += 1 + index.as_ref().map_or(0, |i| mentions(i, v)) + mentions(value, v);
-                        }
-                    }
-                    let declared = stmts.iter().any(|(s, _)| matches!(s, Stmt::Local { name: n, .. } if n == v)) || f.sig.params.iter().any(|p| &p.name == v);
-                    let read_only_by_sets = named(v) == inside + usize::from(declared);
+                    let read_only_by_sets = reads.only_its_sets(v);
                     // A set reading it that stays would read what this one
                     // sets: then all go or none.
                     let droppable = |s: &Stmt| {
@@ -1434,13 +1455,26 @@ fn dead(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, 
             let with_sets_len = with_sets.len();
             let mut chars = Vec::new();
             let mut gone = Vec::new();
+            let mut repl = Vec::new();
             for l in std::iter::once(line).chain(with_sets) {
-                let Some(c) = statement_chars(own, comments, text, l) else { break };
-                chars.extend(c);
+                if calls.contains(&l) {
+                    // `set u = F()`, `local unit u = F()`: `call F()`.
+                    let here: Vec<&&Token> = own.iter().filter(|t| t.line == l).collect();
+                    let Some(eq) = here.iter().position(|t| is_punct(Some(t), Punct::Assign)) else { break };
+                    let Some(value) = here.get(eq + 1) else { break };
+                    if matches!(here[0].kind, TokenKind::Keyword(Kw::Debug)) {
+                        break;
+                    }
+                    repl.push((text.at(l, here[0].col), text.at(l, value.col), "call ".to_string()));
+                } else {
+                    let Some(c) = statement_chars(own, comments, text, l) else { break };
+                    chars.extend(c);
+                }
                 gone.push(l);
             }
             if gone.len() == 1 + with_sets_len {
-                out.push(Place { chars, gone, repl: Vec::new(), inv: None, chain: None, call: None });
+                gone.retain(|l| !calls.contains(l));
+                out.push(Place { chars, gone, repl, calls, ..Place::default() });
             }
         }
     }
@@ -1459,7 +1493,7 @@ fn nulls(toks: &[&Token], comments: &[Span], text: &Text, program: &crate::ast::
         let own = &toks[first..=last];
         for (line, _) in crate::leak::redundant_nulls(f) {
             if let Some(chars) = statement_chars(own, comments, text, line) {
-                out.push(Place { chars, gone: vec![line], repl: Vec::new(), inv: None, chain: None, call: None });
+                out.push(Place { chars, gone: vec![line], ..Place::default() });
             }
         }
     }
@@ -1527,7 +1561,7 @@ fn ifs(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, p
                     if !alone || comment_in((*line, 1), (*end_line + 1, 1)) {
                         continue;
                     }
-                    out.push(Place { chars: (text.at(*line, 1)..text.at(*end_line + 1, 1)).collect(), gone: vec![*line], repl: Vec::new(), inv: None, chain: None, call: None });
+                    out.push(Place { chars: (text.at(*line, 1)..text.at(*end_line + 1, 1)).collect(), gone: vec![*line], ..Place::default() });
                 }
                 "empty-then" => {
                     let (Some(body), Some(es), [(cond, then)]) = (else_branch, else_span, branches.as_slice()) else { continue };
@@ -1578,7 +1612,7 @@ fn ifs(name: &str, src: &str, toks: &[&Token], comments: &[Span], text: &Text, p
                             Inv::Wrap
                         }
                     };
-                    out.push(Place { chars, gone: Vec::new(), repl, inv: Some((*line, how)), chain: None, call: None });
+                    out.push(Place { chars, repl, inv: Some((*line, how)), ..Place::default() });
                 }
                 _ => {}
             }
@@ -1724,7 +1758,7 @@ fn chains(src: &str, toks: &[&Token], comments: &[Span], text: &Text, program: &
         }
         let indent: String = text.chars[text.at(first, 1)..].iter().take_while(|c| matches!(c, ' ' | '\t')).collect();
         let repl = vec![(text.at(first, 1), text.at(end_line, 1), format!("{indent}return {}{nl}", acc.0))];
-        out.push(Place { chars: Vec::new(), gone: Vec::new(), repl, inv: None, chain: Some((f.sig.line, hows)), call: None });
+        out.push(Place { repl, chain: Some((f.sig.line, hows)), ..Place::default() });
     }
     out
 }

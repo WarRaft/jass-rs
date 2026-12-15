@@ -31,6 +31,6 @@ function F takes integer n returns integer\n    local integer k\n    set k = n\n
     let got: Vec<(&str, Effect)> = ["A", "B", "C", "D", "E", "F", "G"].iter().map(|n| (*n, e[*n])).collect();
     assert_eq!(
         got,
-        vec![("A", Effect::Pure), ("B", Effect::Read), ("C", Effect::Write), ("D", Effect::Write), ("E", Effect::Write), ("F", Effect::Write), ("G", Effect::Read)]
+        vec![("A", Effect::Pure), ("B", Effect::Read), ("C", Effect::Stop), ("D", Effect::Write), ("E", Effect::Write), ("F", Effect::Stop), ("G", Effect::Read)]
     );
 }

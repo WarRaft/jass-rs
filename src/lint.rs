@@ -513,14 +513,8 @@ fn check_function(f: &FunctionDecl, bare: Option<&BareMembers>, diags: &mut Vec<
     let mut locals = Vec::new();
     collect_locals(&f.body, &mut locals);
 
-    let mut used = HashSet::new();
-    for s in &f.body {
-        collect_used_vars_stmt(s, &mut used);
-    }
+    let reads = Reads::of(f);
     let implied = bare.is_some_and(|b| locals.iter().any(|l| matches!(l, Stmt::Local { name, .. } if name == "this")) && names_bare_member(f, &locals, b));
-    if implied {
-        used.insert("this".into());
-    }
 
     // Locals said unused: their sets aren't said again (one thing, one problem).
     let mut unused: HashSet<&str> = HashSet::new();
@@ -537,7 +531,7 @@ fn check_function(f: &FunctionDecl, bare: Option<&BareMembers>, diags: &mut Vec<
                 ));
             } else {
                 seen.insert(name.clone(), *line);
-                if !used.contains(name) {
+                if !reads.read(name) && !(implied && name == "this") {
                     unused.insert(name);
                     diags.push(Diagnostic::warning(rule::UNUSED_LOCAL, 
                         format!("unused local variable '{name}'"),
@@ -548,7 +542,7 @@ fn check_function(f: &FunctionDecl, bare: Option<&BareMembers>, diags: &mut Vec<
         }
     }
 
-    check_assignments(f, &locals, &unused, implied, diags);
+    check_assignments(f, &locals, &reads, &unused, implied, diags);
     check_stmts(&f.body, diags);
 
     if f.sig.returns.is_some() && !contains_return(&f.body) {
@@ -566,29 +560,52 @@ fn check_function(f: &FunctionDecl, bare: Option<&BareMembers>, diags: &mut Vec<
 /// nothing reads after (only sets to it, reading it, read it). A
 /// handle's set to null isn't one: it lets the object's id go (the
 /// game's leak of a local left holding a handle).
-fn check_assignments(f: &FunctionDecl, locals: &[&Stmt], unused: &HashSet<&str>, implied: bool, diags: &mut Vec<Diagnostic>) {
+fn check_assignments(f: &FunctionDecl, locals: &[&Stmt], reads: &Reads, unused: &HashSet<&str>, implied: bool, diags: &mut Vec<Diagnostic>) {
     let mut types: HashMap<&str, &str> = f.sig.params.iter().map(|p| (p.name.as_str(), p.type_name.as_str())).collect();
     for l in locals {
         if let Stmt::Local { name, type_name, .. } = l {
             types.entry(name.as_str()).or_insert(type_name.as_str());
         }
     }
-    let mut all = HashMap::new();
-    let mut own = HashMap::new();
-    let mut sets = Vec::new();
-    for s in &f.body {
-        count_reads_stmt(s, &mut all, &mut own, &mut sets);
-    }
-    for (name, line, null) in sets {
+    for (name, line, null) in &reads.sets {
         let Some(t) = types.get(name.as_str()) else { continue };
         if unused.contains(name.as_str()) || (implied && name == "this") {
             continue;
         }
         let handle = !matches!(*t, "integer" | "real" | "boolean" | "string" | "code");
-        if all.get(&name).copied().unwrap_or(0) > own.get(&name).copied().unwrap_or(0) || (null && handle) {
+        if !reads.only_its_sets(name) || (*null && handle) {
             continue;
         }
-        diags.push(Diagnostic::warning(rule::UNUSED_ASSIGNMENT, format!("the value set to '{name}' is never read"), line));
+        diags.push(Diagnostic::warning(rule::UNUSED_ASSIGNMENT, format!("the value set to '{name}' is never read"), *line));
+    }
+}
+
+/// Who reads a function's variables: what "unused" means, to the lint and
+/// to the fixes alike ([`crate::fix`]'s `unused-local`, `unused-set`).
+pub(crate) struct Reads {
+    all: HashMap<String, usize>,
+    own: HashMap<String, usize>,
+    /// Each set: the variable, its line, whether to null.
+    sets: Vec<(String, usize, bool)>,
+}
+
+impl Reads {
+    pub(crate) fn of(f: &FunctionDecl) -> Reads {
+        let mut r = Reads { all: HashMap::new(), own: HashMap::new(), sets: Vec::new() };
+        for s in &f.body {
+            count_reads_stmt(s, &mut r.all, &mut r.own, &mut r.sets);
+        }
+        r
+    }
+
+    /// Is `name` read at all?
+    fn read(&self, name: &str) -> bool {
+        self.all.get(name).is_some_and(|n| *n > 0)
+    }
+
+    /// Does nothing read `name` but what sets it (`set i = i + 1`)?
+    pub(crate) fn only_its_sets(&self, name: &str) -> bool {
+        self.all.get(name).copied().unwrap_or(0) <= self.own.get(name).copied().unwrap_or(0)
     }
 }
 
@@ -786,113 +803,6 @@ fn contains_return(stmts: &[Stmt]) -> bool {
         Stmt::Loop { body, .. } => contains_return(body),
         _ => false,
     })
-}
-
-fn collect_used_vars(e: &Expr, used: &mut HashSet<String>) {
-    match &e.kind {
-        ExprKind::Var(name) => {
-            used.insert(name.clone());
-        }
-        ExprKind::ArrayAccess(name, idx) => {
-            used.insert(name.clone());
-            collect_used_vars(idx, used);
-        }
-        ExprKind::Call(_, args) => {
-            for a in args {
-                collect_used_vars(a, used);
-            }
-        }
-        // A static method's local `this`, read by its keyword.
-        ExprKind::This => {
-            used.insert("this".into());
-        }
-        ExprKind::Unary(_, inner) => collect_used_vars(inner, used),
-        ExprKind::Binary(l, _, r) => {
-            collect_used_vars(l, used);
-            collect_used_vars(r, used);
-        }
-        ExprKind::Member(..) | ExprKind::MethodCall(..) | ExprKind::Index(..) => {
-            for c in e.children() {
-                collect_used_vars(c, used);
-            }
-        }
-        ExprKind::IntLiteral(_)
-        | ExprKind::RealLiteral(_)
-        | ExprKind::StringLiteral(_)
-        | ExprKind::BoolLiteral(_)
-        | ExprKind::Null
-        | ExprKind::FuncRef(_)
-        | ExprKind::ThisType
-        | ExprKind::Super => {}
-    }
-}
-
-fn collect_used_vars_stmt(s: &Stmt, used: &mut HashSet<String>) {
-    match s {
-        Stmt::Local { initializer, .. } => {
-            if let Some(e) = initializer {
-                collect_used_vars(e, used);
-            }
-        }
-        Stmt::Set { name, index, op, value, .. } => {
-            // `+=`, `-=` read what they set.
-            if op.is_some() {
-                used.insert(name.clone());
-            }
-            if let Some(i) = index {
-                collect_used_vars(i, used);
-            }
-            collect_used_vars(value, used);
-        }
-        Stmt::Call { args, .. } => {
-            for a in args {
-                collect_used_vars(a, used);
-            }
-        }
-        Stmt::If {
-            branches,
-            else_branch,
-            ..
-        }
-        | Stmt::StaticIf {
-            branches,
-            else_branch,
-            ..
-        } => {
-            for (cond, body) in branches {
-                collect_used_vars(cond, used);
-                for s in body {
-                    collect_used_vars_stmt(s, used);
-                }
-            }
-            if let Some(body) = else_branch {
-                for s in body {
-                    collect_used_vars_stmt(s, used);
-                }
-            }
-        }
-        Stmt::Loop { body, .. } => {
-            for s in body {
-                collect_used_vars_stmt(s, used);
-            }
-        }
-        Stmt::ExitWhen { cond, .. } => collect_used_vars(cond, used),
-        Stmt::Return { value, .. } => {
-            if let Some(e) = value {
-                collect_used_vars(e, used);
-            }
-        }
-        // Reading a variable in debug code is still a use.
-        Stmt::Debug { stmt, .. } => collect_used_vars_stmt(stmt, used),
-        Stmt::SetMember { target, index, value, .. } => {
-            collect_used_vars(target, used);
-            if let Some(i) = index {
-                collect_used_vars(i, used);
-            }
-            collect_used_vars(value, used);
-        }
-        Stmt::CallMethod { call, .. } => collect_used_vars(call, used),
-    }
 }
 
 #[cfg(test)]
