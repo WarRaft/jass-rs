@@ -218,6 +218,11 @@ impl Declarations {
         }
     }
 
+    /// The function `name` everyone sees: a library's private one aside.
+    fn functions_of_all(&self, name: &str) -> Option<&Signature> {
+        self.overloads.get(name).and_then(|o| o.first())
+    }
+
     fn add_sig(&mut self, sig: &FunctionSig, native: bool) {
         let s = Signature { params: sig.params.iter().map(|p| p.type_name.clone()).collect(), returns: sig.returns.clone(), native, constant: sig.is_constant };
         // An overload: one of the same name, other parameters.
@@ -428,6 +433,13 @@ impl Scope<'_> {
     }
 
     fn function(&self, name: &str) -> Option<Option<&Signature>> {
+        // Another library's or scope's private function isn't seen here: one
+        // that is everyone's (it's among the overloads) goes before it.
+        let around = self.libraries.iter().rev().find_map(|d| d.functions.get(name));
+        let everyones = || std::iter::once(self.own).chain(self.env.iter().copied()).find_map(|d| d.functions_of_all(name));
+        if let Some(f) = around.or_else(everyones) {
+            return Some(Some(f));
+        }
         self.all().find_map(|d| d.functions.get(name).map(Some).or_else(|| d.others.contains(name).then_some(None)))
     }
 
@@ -974,6 +986,19 @@ impl Checker<'_> {
         self.push(Diagnostic::error(rule::TYPE_MISMATCH, message, line), span);
     }
 
+    /// vJASS: a function's name alone (`F(F)`) where a number is wanted: its
+    /// number goes there, with no complaint of JassHelper's
+    /// (`function-as-number`).
+    fn function_as_number(&mut self, e: &Expr, want: &str, what: impl FnOnce() -> String) {
+        let ExprKind::Var(n) = &e.kind else { return };
+        let variable = self.locals.contains_key(n) || self.fields.contains_key(n) || self.members.contains(n) || self.scope.global(n).is_some();
+        if self.strict || !matches!(want, "integer" | "real") || variable || self.scope.function(n).is_none() {
+            return;
+        }
+        let message = format!("{} is the function '{n}' itself, not a call of it: the number JassHelper gives it goes there. A slip, or, when that is meant, write it with its function interface (Interface.{n})", what());
+        self.push(Diagnostic::warning(rule::FUNCTION_AS_NUMBER, message, e.span.start_line), Some(e.span));
+    }
+
     fn mismatch(&mut self, message: String, line: usize, span: Option<Span>) {
         self.push(Diagnostic::error(rule::TYPE_MISMATCH, message, line), span);
     }
@@ -1002,6 +1027,7 @@ impl Checker<'_> {
         if let Some(e) = &g.initializer {
             let ty = self.expr(e);
             self.expect(ty, &g.type_name, || format!("the value of '{}'", g.name), g.line, Some(e.span));
+            self.function_as_number(e, &g.type_name, || format!("the value of '{}'", g.name));
         }
     }
 
@@ -1176,6 +1202,7 @@ impl Checker<'_> {
                     continue;
                 }
                 self.expect(ty, want, || format!("argument {} of '{name}'", i + 1), a.span.start_line, Some(a.span));
+                self.function_as_number(a, want, || format!("argument {} of '{name}'", i + 1));
             }
         }
         Some(sig.returns.as_deref().map_or(Ty::Nothing, Ty::of))
@@ -1205,6 +1232,7 @@ impl Checker<'_> {
                 if let Some(e) = initializer {
                     let ty = self.expr(e);
                     self.expect(ty, type_name, || format!("the value of '{name}'"), *line, Some(e.span));
+                    self.function_as_number(e, type_name, || format!("the value of '{name}'"));
                 }
             }
             Stmt::Set { name, index, op, value, line, .. } => {
@@ -1236,7 +1264,10 @@ impl Checker<'_> {
                         Some(None) => {}
                         None => self.array(format!("'{name}' isn't an array: it has no index"), *line, None),
                     },
-                    _ => self.expect(ty, &var.ty, || format!("the value set to '{name}'"), *line, Some(value.span)),
+                    _ => {
+                        self.expect(ty, &var.ty, || format!("the value set to '{name}'"), *line, Some(value.span));
+                        self.function_as_number(value, &var.ty, || format!("the value set to '{name}'"));
+                    }
                 }
             }
             Stmt::Call { name, args, line, .. } => {
@@ -1270,6 +1301,7 @@ impl Checker<'_> {
                             self.push(d, Some(v.span));
                         } else {
                             self.expect(ty, &want, || "the value returned".to_string(), *line, Some(v.span));
+                            self.function_as_number(v, &want, || "the value returned".to_string());
                         }
                     }
                     (None, Some(v)) => {

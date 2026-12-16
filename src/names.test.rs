@@ -479,6 +479,30 @@ fn found_vjass(src: &str) -> Vec<(usize, &'static str, String)> {
     check(&p, &[&common]).into_iter().map(|d| (d.line, d.rule, d.message)).collect()
 }
 
+/// A scope's private function is seen in it alone: elsewhere the name is
+/// the one everyone sees, whichever is declared first, in this file or not.
+#[test]
+fn a_private_function_hides_no_other_s() {
+    let scope = "scope S\n    private function F takes unit u returns nothing\n    endfunction\n    function G takes nothing returns nothing\n        call F(null)\n    endfunction\nendscope\n";
+    let free = "function F takes integer a, integer b returns nothing\nendfunction\n";
+    let user = "function H takes nothing returns nothing\n    call F(1, 2)\nendfunction\n";
+    let all = format!("{scope}{free}{user}");
+    assert_eq!(found_vjass(&all), []);
+    let of = |s: &str| Declarations::of(&crate::Parser::parse_str_with(s, crate::Dialect::VJass).unwrap());
+    let (a, b, common) = (of(scope), of(free), env());
+    assert_eq!(check(&crate::Parser::parse_str_with(user, crate::Dialect::VJass).unwrap(), &[&a, &b, &common]), []);
+}
+
+/// A function's name alone where a number is wanted (`F(F)`): a warning;
+/// not where a function interface is, nor a variable hiding the function.
+#[test]
+fn a_functions_name_as_a_number() {
+    let src = "function interface I takes integer x returns nothing\nfunction F takes integer x returns nothing\nendfunction\nfunction G takes I f returns nothing\nendfunction\nfunction H takes nothing returns integer\n    local integer i = F\n    call F(F)\n    call G(F)\n    set i = F\n    return F\nendfunction\nfunction K takes integer F returns nothing\n    call H()\n    set F = F\n    call I(F).evaluate(1)\nendfunction\n";
+    let got: Vec<(usize, &str)> = found_vjass(src).into_iter().map(|(l, r, _)| (l, r)).filter(|(_, r)| *r == rule::FUNCTION_AS_NUMBER).collect();
+    assert_eq!(got.iter().map(|g| g.0).collect::<Vec<_>>(), [7, 8, 10, 11], "{:?}", found_vjass(src));
+    assert_eq!(found_vjass(src).len(), 5, "{:?}", found_vjass(src));
+}
+
 #[test]
 fn vjass_members_without_this() {
     // A method names its struct's fields and methods without `this.`, its
