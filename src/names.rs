@@ -633,9 +633,19 @@ impl Ty {
 /// type (`type-mismatch`, `array-access`, `constant-assignment`); sorted by
 /// line.
 pub fn check(program: &Program, env: &[&Declarations]) -> Vec<Diagnostic> {
+    check_as(program, env, false)
+}
+
+/// [`check`] of strict JASS, the game's: a function's name is no value
+/// there (vJASS's pointer).
+pub fn check_strict(program: &Program, env: &[&Declarations]) -> Vec<Diagnostic> {
+    check_as(program, env, true)
+}
+
+fn check_as(program: &Program, env: &[&Declarations], strict: bool) -> Vec<Diagnostic> {
     let own = Declarations::of(program);
     let scope = Scope { own: &own, env, libraries: Vec::new() };
-    let mut c = Checker { scope, out: Vec::new(), locals: HashMap::new(), returns: None, current: None, constant_fn: false, hidden_types: HashSet::new(), fields: HashMap::new(), members: HashSet::new(), in_type: false, resolved: Vec::new() };
+    let mut c = Checker { scope, out: Vec::new(), locals: HashMap::new(), returns: None, current: None, constant_fn: false, hidden_types: HashSet::new(), fields: HashMap::new(), members: HashSet::new(), in_type: false, strict, resolved: Vec::new() };
     c.items(&program.items);
     c.out.sort_by_key(|d| d.line);
     c.out
@@ -806,7 +816,7 @@ fn rename_expr(e: &mut Expr, overloaded: &HashSet<String>, calls: &Calls) {
 pub fn resolve_calls(program: &Program, env: &[&Declarations]) -> Vec<(Span, String, Vec<String>)> {
     let own = Declarations::of(program);
     let scope = Scope { own: &own, env, libraries: Vec::new() };
-    let mut c = Checker { scope, out: Vec::new(), locals: HashMap::new(), returns: None, current: None, constant_fn: false, hidden_types: HashSet::new(), fields: HashMap::new(), members: HashSet::new(), in_type: false, resolved: Vec::new() };
+    let mut c = Checker { scope, out: Vec::new(), locals: HashMap::new(), returns: None, current: None, constant_fn: false, hidden_types: HashSet::new(), fields: HashMap::new(), members: HashSet::new(), in_type: false, strict: false, resolved: Vec::new() };
     c.items(&program.items);
     c.resolved
 }
@@ -843,6 +853,8 @@ struct Checker<'a> {
     members: HashSet<String>,
     /// vJASS: checking a struct's, module's or interface's members.
     in_type: bool,
+    /// Strict JASS ([`check_strict`]).
+    strict: bool,
     /// Each call of an overloaded function: its span, the name, and the
     /// parameters of the overload it calls.
     resolved: Vec<(Span, String, Vec<String>)>,
@@ -1064,7 +1076,7 @@ impl Checker<'_> {
             // vJASS: a function's name as a value is its pointer, for a
             // function interface (`repeater3(2.0, double)`): no variable,
             // and no type here.
-            None if self.scope.function(name).is_some() => None,
+            None if !self.strict && self.scope.function(name).is_some() => None,
             None => {
                 self.unknown("the variable", name, line, span);
                 None

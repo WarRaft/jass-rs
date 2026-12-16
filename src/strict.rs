@@ -102,7 +102,7 @@ pub fn check_with(files: &[(&str, &str)], env: &[&Declarations], options: &crate
             }
             parser_rs::find_rule(d.rule).is_none_or(|r| r.enabled).then_some(d)
         })
-        .chain(crate::names::check(&program, env))
+        .chain(crate::names::check_strict(&program, env))
         .chain(crate::leak::check(&program, env))
         .map(found)
         .collect();

@@ -48,3 +48,12 @@ fn a_lone_carriage_return_doesnt_end_a_comment() {
     let errors: Vec<_> = found.iter().filter(|f| f.diagnostic.level == Level::Error).map(|f| (f.diagnostic.line, f.diagnostic.message.as_str())).collect();
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+/// A function's name as a value: vJASS's pointer, nothing to the game (it
+/// doesn't load the map: wc3-run's "unknown variable").
+#[test]
+fn a_functions_name_is_no_value() {
+    let found = check(&[("x.j", "function F takes integer i returns nothing\nendfunction\nfunction G takes nothing returns nothing\n    call F(F)\nendfunction\n")], &[]);
+    let errors: Vec<_> = found.iter().filter(|f| f.diagnostic.level == Level::Error).map(|f| (f.diagnostic.line, f.diagnostic.message.as_str())).collect();
+    assert_eq!(errors, [(4, "the variable 'F' is declared nowhere")]);
+}
