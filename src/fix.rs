@@ -910,6 +910,18 @@ pub fn wrapper_calls(src: &str, dialect: Dialect, outside: &[Wrapper]) -> Vec<(S
         .collect()
 }
 
+/// A number that's the same for the same `wrappers` in any order: what
+/// [`wrapper_calls`] finds with them is the same too.
+pub fn wrappers_key(wrappers: &[Wrapper]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    wrappers.iter().fold(0u64, |sum, w| {
+        let mut h = std::hash::DefaultHasher::new();
+        let params: Vec<(&str, &str)> = w.sig.params.iter().map(|p| (p.name.as_str(), p.type_name.as_str())).collect();
+        (&w.name, params, &w.sig.returns, &w.pieces, &w.order).hash(&mut h);
+        sum.wrapping_add(h.finish())
+    })
+}
+
 /// Where a call `wrapper-call` makes is: an expression's call, by its
 /// place among the calls of the wrappers' names (as written: the tree's
 /// order), or a `call`, by its line.

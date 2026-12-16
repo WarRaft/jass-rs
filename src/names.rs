@@ -235,6 +235,25 @@ impl Declarations {
         self.globals.entry(g.name.clone()).or_insert(v);
     }
 
+    /// The names `now` declares otherwise than these did (a function or a
+    /// global made, gone, of another type, a name known), so that a program
+    /// naming none of them is checked as it was ([`check`]); `None` when
+    /// more than names changed (types, structs, modules, libraries).
+    pub fn changed(&self, now: &Declarations) -> Option<HashSet<String>> {
+        fn differing<V: PartialEq>(was: &HashMap<String, V>, now: &HashMap<String, V>, out: &mut HashSet<String>) {
+            out.extend(was.iter().filter(|(k, v)| now.get(*k) != Some(v)).map(|(k, _)| k.clone()));
+            out.extend(now.keys().filter(|k| !was.contains_key(*k)).cloned());
+        }
+        if self.types != now.types || self.array_structs != now.array_structs || self.modules != now.modules || self.structs != now.structs || self.libraries != now.libraries || self.dynamic != now.dynamic {
+            return None;
+        }
+        let mut out: HashSet<String> = self.others.symmetric_difference(&now.others).cloned().collect();
+        differing(&self.functions, &now.functions, &mut out);
+        differing(&self.overloads, &now.overloads, &mut out);
+        differing(&self.globals, &now.globals, &mut out);
+        Some(out)
+    }
+
     /// A name known without its declaration.
     pub fn name(&mut self, name: impl Into<String>) {
         self.others.insert(name.into());
