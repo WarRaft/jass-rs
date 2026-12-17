@@ -50,6 +50,9 @@ pub fn lint_with(program: &Program, options: &Options) -> Vec<Diagnostic> {
     }
     diags.extend(crate::alive::lint(program));
     diags.extend(crate::boolean::lint(program));
+    if options.strict && let Some(src) = options.source {
+        diags.extend(crate::keyword_name::lint(program, src));
+    }
     diags.extend(crate::chain::lint(program));
     if let Some(src) = options.source {
         diags.extend(crate::constant::lint(program, src));

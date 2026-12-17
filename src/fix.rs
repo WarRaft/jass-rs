@@ -142,6 +142,12 @@ pub const FIXES: &[FixKind] = &[
         does: "a function of no parameters doing one thing, called once in its file (`inline-function`'s), put in place of the call (a value in parentheses, a statement as its line) and removed; given as code (`function F`) or named in a string it stays",
     },
     FixKind {
+        name: "keyword-name",
+        strict: true,
+        rule: None,
+        does: "a name of strict JASS that's a keyword in vJASS (`this`, `struct` ...) renamed in the whole file to it with `_a` (`_b` ... the first the file has nowhere: no name, no word of a string or comment), proved by renaming it back; a function's or global's name a string holds isn't renamed (`keyword-name`'s)",
+    },
+    FixKind {
         name: "redundant-globals",
         strict: false,
         rule: Some(parser_rs::rule::GLOBAL_OUTSIDE_GLOBALS),
@@ -177,6 +183,7 @@ impl FixKind {
             "shared-function" => "Move the function to functions/",
             "condition-chain" => "Write the conditions as one 'return'",
             "wrapper-call" => "Write what the function passes on",
+            "keyword-name" => "Rename the vJASS keyword names",
             _ => self.does,
         }
     }
@@ -215,7 +222,7 @@ pub fn fix_with(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, outs
         // What says a boolean or a unit's life in more words, written
         // shorter (`boolean-compare`, `life-405`): they change the tree on
         // purpose, so what the rest must keep is what they leave.
-        for (name, apply) in [("life-405", crate::alive::apply as fn(&str, Dialect) -> (String, usize)), ("boolean-compare", crate::boolean::apply)] {
+        for (name, apply) in [("life-405", crate::alive::apply as fn(&str, Dialect) -> (String, usize)), ("boolean-compare", crate::boolean::apply), ("keyword-name", crate::keyword_name::apply)] {
             let Some(kind) = kind(name) else { continue };
             // UnitAlive is common.ai's: not in a strict file (the build declares it elsewhere).
             if !on(kind) || (name == "life-405" && dialect == Dialect::Strict) {

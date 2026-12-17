@@ -168,6 +168,7 @@ fn main() -> ExitCode {
                         "error"
                     }
                     Level::Warning => "warning",
+                    Level::Info => "info",
                 };
                 println!("{path}:{}: {level}: {}", diag.line, diag.message);
             }

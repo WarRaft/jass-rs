@@ -42,9 +42,9 @@ pub const JASS_KEYWORDS: KwSet = KwSet::of(&[
     Kw::Null,
 ]);
 
-/// vJASS = JASS plus these (JassHelper). Not parsed yet; see the README's
-/// parser status.
-pub const VJASS_KEYWORDS: KwSet = JASS_KEYWORDS.union(KwSet::of(&[
+/// vJASS's keywords the game's JASS doesn't have: names there
+/// (`keyword-name`).
+pub const VJASS_ONLY: &[Kw] = &[
     Kw::Library,
     Kw::LibraryOnce,
     Kw::EndLibrary,
@@ -77,7 +77,10 @@ pub const VJASS_KEYWORDS: KwSet = JASS_KEYWORDS.union(KwSet::of(&[
     Kw::Hook,
     Kw::Defaults,
     Kw::Keyword,
-]));
+];
+
+/// vJASS = JASS plus [`VJASS_ONLY`] (JassHelper).
+pub const VJASS_KEYWORDS: KwSet = JASS_KEYWORDS.union(KwSet::of(VJASS_ONLY));
 
 /// A JASS token kind (the shared one).
 pub type TokenKind = parser_rs::TokenKind;
