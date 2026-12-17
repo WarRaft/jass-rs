@@ -836,7 +836,8 @@ impl Parser {
         match self.peek_kind() {
             TokenKind::Keyword(Kw::This | Kw::ThisType | Kw::Super) | TokenKind::Punct(Punct::Dot) => true,
             TokenKind::Ident(_) => match self.ts.nth_kind(1) {
-                TokenKind::Punct(Punct::Dot) => true,
+                // vJASS: `a:X = v`, `i:S.x = v` (`X[a]`).
+                TokenKind::Punct(Punct::Dot | Punct::Colon) => true,
                 // `a[i].b`: past the index; `S(x).b` (a cast): past the call.
                 open @ TokenKind::Punct(Punct::LBracket | Punct::LParen) => {
                     let (open, close) = match open {
@@ -853,7 +854,7 @@ impl Parser {
                                 if depth == 0 {
                                     // `S(x)[i] = v` too: a cast's element (its `[]=`).
                                     let cast = open == Punct::LParen;
-                                    return matches!(self.ts.nth_kind(i + 1), TokenKind::Punct(Punct::Dot))
+                                    return matches!(self.ts.nth_kind(i + 1), TokenKind::Punct(Punct::Dot | Punct::Colon))
                                         || (cast && matches!(self.ts.nth_kind(i + 1), TokenKind::Punct(Punct::LBracket)));
                                 }
                             }
@@ -973,16 +974,6 @@ impl Parser {
     /// `name = value` or `name[index] = value`, after `set` if `keyword`.
     fn assignment(&mut self, line: usize, keyword: bool) -> Result<Stmt, ParseError> {
         let name = self.expect_identifier()?;
-        // vJASS: `a:X` is `X[a]`.
-        if self.check(&TokenKind::Punct(Punct::Colon)) {
-            let at = self.peek().clone();
-            self.advance();
-            let array = self.expect_identifier()?;
-            let op = self.expect_assign_op()?;
-            let value = self.expr()?;
-            let index = Expr::new(ExprKind::Var(name), Span::new(at.line, at.col, at.line, at.col));
-            return Ok(Stmt::Set { name: array, index: Some(index), op, value, line, keyword });
-        }
         let index = if self.check(&TokenKind::Punct(Punct::LBracket)) {
             self.advance();
             let idx = self.expr()?;
@@ -1248,9 +1239,19 @@ impl Parser {
         self.expect_identifier()
     }
 
-    /// vJASS: what follows an operand: `.name`, `.name(args)`, `[index]`.
+    /// vJASS: what follows an operand: `.name`, `.name(args)`, `[index]`,
+    /// `:name` (JassHelper's `a:X`, `X[a]`: any operand before it, an
+    /// array's or an array struct's name after it).
     fn postfix(&mut self, mut e: Expr) -> Result<Expr, ParseError> {
         loop {
+            if self.check(&TokenKind::Punct(Punct::Colon)) && matches!(self.ts.nth_kind(1), TokenKind::Ident(_)) {
+                self.advance();
+                let array = self.peek().clone();
+                let name = self.expect_identifier()?;
+                let span = Span::new(e.span.start_line, e.span.start_col, array.line, array.end_col);
+                e = Expr::new(ExprKind::ArrayAccess(name, Box::new(e)), span);
+                continue;
+            }
             // A `.` that starts a line starts a statement (`.x = 1`, this's),
             // not a member of what's above: a line break there isn't read
             // through.
@@ -1369,13 +1370,6 @@ impl Parser {
                     let close = self.expect(TokenKind::Punct(Punct::RBracket))?;
                     let span = Span::new(tok.line, tok.col, close.line, close.end_col);
                     Ok(Expr::new(ExprKind::ArrayAccess(name, Box::new(idx)), span))
-                } else if self.check(&TokenKind::Punct(Punct::Colon)) {
-                    // vJASS: `a:X` is `X[a]`, the index a name.
-                    self.advance();
-                    let array = self.peek().clone();
-                    let array_name = self.expect_identifier()?;
-                    let span = Span::new(tok.line, tok.col, array.line, array.end_col);
-                    Ok(Expr::new(ExprKind::ArrayAccess(array_name, Box::new(Expr::new(ExprKind::Var(name), tok_span(&tok)))), span))
                 } else {
                     Ok(Expr::new(ExprKind::Var(name), tok_span(&tok)))
                 }

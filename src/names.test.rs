@@ -703,3 +703,34 @@ fn a_module_names_its_struct_s_members() {
     let found: Vec<String> = check(&m, &[&other]).into_iter().map(|d| d.message).collect();
     assert!(found.is_empty(), "{found:?}");
 }
+
+/// JassHelper's `public function InitTrig` is `InitTrig_<scope>` (the
+/// trigger's own), and `a:X` takes any operand before it (`X[a]`).
+#[test]
+fn a_public_inittrig_and_colon_operands() {
+    let common = env();
+    let src = "\
+globals
+    integer array X
+endglobals
+scope Spell
+    public function InitTrig takes nothing returns nothing
+    endfunction
+endscope
+struct D extends array
+    integer v
+endstruct
+function f takes nothing returns integer
+    return 2
+endfunction
+function main takes nothing returns nothing
+    local integer i = 1
+    call InitTrig_Spell()
+    set X[f():X] = (i + 1):X
+    set counts[1]:X = i:X
+    set i:D.v = i:D.v + 1
+endfunction
+";
+    let p = Parser::parse_str_with(src, crate::Dialect::VJass).unwrap_or_else(|e| panic!("{}: {}", e.line, e.message));
+    assert_eq!(check(&p, &[&common]).into_iter().map(|d| (d.line, d.message)).collect::<Vec<_>>(), []);
+}

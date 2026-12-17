@@ -144,6 +144,8 @@ impl Declarations {
         // scope's as `Outer_Inner_name`, and `Inner_name` in `Outer`.
         let public = |name: &str, m: &Modifiers| -> Vec<String> {
             match m.access {
+                // JassHelper: a public `InitTrig` is `InitTrig_Scope`.
+                Access::Public if !scope.is_empty() && name == "InitTrig" => (0..scope.len()).map(|k| format!("InitTrig_{}", scope[k..].join("_"))).collect(),
                 Access::Public if !scope.is_empty() => (0..scope.len()).map(|k| format!("{}_{name}", scope[k..].join("_"))).collect(),
                 _ => Vec::new(),
             }
