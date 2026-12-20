@@ -3,8 +3,8 @@
 //! literal; `+` of those; a constant global, a local set once, of those),
 //! so it's a call of that function like any other (go to definition,
 //! references, rename, unused). One whose value is told only as the game
-//! runs is `dynamic-execute-func`'s warning: nothing can say what it
-//! calls.
+//! runs is `dynamic-execute-func`'s error: nothing can say what it
+//! calls (so no function of no parameters can be told unused).
 
 use std::collections::HashMap;
 
@@ -62,7 +62,7 @@ pub fn calls(program: &Program) -> Vec<Call> {
 pub fn check(program: &Program, diags: &mut Vec<Diagnostic>) {
     for c in calls(program).into_iter().filter(|c| c.name.is_none()) {
         diags.push(
-            Diagnostic::warning(
+            Diagnostic::error(
                 parser_rs::rule::DYNAMIC_EXECUTE_FUNC,
                 "ExecuteFunc of a name told only as the game runs: which function it calls can't be known (a literal, or constants and locals set once of literals, can)",
                 c.line,
