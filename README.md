@@ -599,6 +599,12 @@ that takes arguments), and types:
   write `x != null` of a boolean, and the game takes it).
 - `array-access`: an array without its index, an index of what isn't an
   array (an index is an integer).
+- `array-bounds` (vJASS): an index written as a number outside the size
+  the array is declared with, a number too (globals, a struct's fields
+  as `f[i]` and `this.f[i]`); an index or a size worked out isn't told.
+- `hidden-field` (vJASS): an instance field named as one of a struct it
+  extends (or of a module that one implements), private ones aside: the
+  build makes two.
 - `constant-assignment`: a constant set.
 - `array-struct` (vJASS, JassHelper's manual, Array structs): a struct
   `extends array` has no instances allocated, so `lint` reports a

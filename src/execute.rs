@@ -21,6 +21,9 @@ pub struct Call {
     /// is, its quotes left out): a reference there, renamed with the
     /// function.
     pub literal: Option<Span>,
+    /// When it isn't told: the text it surely begins and ends with
+    /// (`"RaceMethods_" + id`: that and nothing).
+    pub ends: (String, String),
     /// The argument.
     pub arg: Span,
     pub line: usize,
@@ -51,7 +54,8 @@ pub fn calls(program: &Program) -> Vec<Call> {
                 return;
             }
             let v = value(&args[0], &constants, &f, 0);
-            out.push(Call { name: v.as_ref().map(|v| v.text.clone()), literal: v.and_then(|v| v.literal), arg: args[0].span, line });
+            let ends = if v.is_some() { Default::default() } else { (end(&args[0], true, &constants, &f), end(&args[0], false, &constants, &f)) };
+            out.push(Call { ends, name: v.as_ref().map(|v| v.text.clone()), literal: v.and_then(|v| v.literal), arg: args[0].span, line });
         });
     });
     out
@@ -102,6 +106,17 @@ impl<'a> Locals<'a> {
         scan(body, &mut declared, &mut set);
         let once = declared.into_iter().filter(|(n, _)| !set.contains(n)).filter_map(|(n, e)| Some((n, e?))).collect();
         Locals { once }
+    }
+}
+
+/// The text `e`, whose value isn't told, begins (`first`) or ends with.
+fn end(e: &Expr, first: bool, constants: &HashMap<&str, &Expr>, locals: &Locals) -> String {
+    match &e.kind {
+        ExprKind::Binary(a, crate::ast::BinOp::Add, b) => {
+            let side = if first { a } else { b };
+            value(side, constants, locals, 0).map_or_else(|| end(side, first, constants, locals), |v| v.text)
+        }
+        _ => String::new(),
     }
 }
 

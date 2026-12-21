@@ -62,6 +62,17 @@ pub struct Global {
     pub type_name: String,
     pub is_array: bool,
     pub constant: bool,
+    /// vJASS: a sized array's elements, when the size is written as a number.
+    pub size: Option<i64>,
+}
+
+/// How many elements `integer array a[N]` has, `N` a number (a 2D array's,
+/// or one sized by a constant, isn't told here).
+fn size_of(g: &GlobalDecl) -> Option<i64> {
+    match (&g.size, &g.height) {
+        (Some(Expr { kind: ExprKind::IntLiteral(n), .. }), None) => Some(*n),
+        _ => None,
+    }
 }
 
 /// What a program (or several) declares at the top level.
@@ -101,6 +112,8 @@ pub struct Members {
     pub implements: Vec<String>,
     /// Instance members: name, has a default value, is an array.
     pub fields: Vec<(String, bool, bool)>,
+    /// The private ones of `fields`: no child sees them.
+    pub private: HashSet<String>,
     /// Static members' names.
     pub statics: Vec<String>,
     pub on_destroy: bool,
@@ -118,7 +131,12 @@ impl Members {
                     m.on_destroy |= !me.sig.modifiers.is_static && me.sig.name == "onDestroy";
                 }
                 StructMember::Implement { name, .. } => m.implements.push(name.clone()),
-                StructMember::Field(g) if !g.modifiers.is_static => m.fields.push((g.name.clone(), g.initializer.is_some(), g.is_array)),
+                StructMember::Field(g) if !g.modifiers.is_static => {
+                    if g.modifiers.access == Access::Private {
+                        m.private.insert(g.name.clone());
+                    }
+                    m.fields.push((g.name.clone(), g.initializer.is_some(), g.is_array));
+                }
                 StructMember::Field(g) => m.statics.push(g.name.clone()),
                 StructMember::StaticIf { .. } => {}
             }
@@ -238,7 +256,7 @@ impl Declarations {
     }
 
     fn add_global(&mut self, g: &GlobalDecl) {
-        let v = Global { type_name: g.type_name.clone(), is_array: g.is_array, constant: g.is_constant };
+        let v = Global { type_name: g.type_name.clone(), is_array: g.is_array, constant: g.is_constant, size: size_of(g) };
         self.globals.entry(g.name.clone()).or_insert(v);
     }
 
@@ -659,7 +677,7 @@ pub fn check_strict(program: &Program, env: &[&Declarations]) -> Vec<Diagnostic>
 fn check_as(program: &Program, env: &[&Declarations], strict: bool) -> Vec<Diagnostic> {
     let own = Declarations::of(program);
     let scope = Scope { own: &own, env, libraries: Vec::new() };
-    let mut c = Checker { scope, out: Vec::new(), locals: HashMap::new(), returns: None, current: None, constant_fn: false, hidden_types: HashSet::new(), fields: HashMap::new(), members: HashSet::new(), in_type: false, strict, resolved: Vec::new() };
+    let mut c = Checker { scope, out: Vec::new(), locals: HashMap::new(), returns: None, current: None, constant_fn: false, hidden_types: HashSet::new(), fields: HashMap::new(), members: HashSet::new(), sizes: HashMap::new(), in_type: false, strict, resolved: Vec::new() };
     c.items(&program.items);
     c.out.sort_by_key(|d| d.line);
     c.out
@@ -830,7 +848,7 @@ fn rename_expr(e: &mut Expr, overloaded: &HashSet<String>, calls: &Calls) {
 pub fn resolve_calls(program: &Program, env: &[&Declarations]) -> Vec<(Span, String, Vec<String>)> {
     let own = Declarations::of(program);
     let scope = Scope { own: &own, env, libraries: Vec::new() };
-    let mut c = Checker { scope, out: Vec::new(), locals: HashMap::new(), returns: None, current: None, constant_fn: false, hidden_types: HashSet::new(), fields: HashMap::new(), members: HashSet::new(), in_type: false, strict: false, resolved: Vec::new() };
+    let mut c = Checker { scope, out: Vec::new(), locals: HashMap::new(), returns: None, current: None, constant_fn: false, hidden_types: HashSet::new(), fields: HashMap::new(), members: HashSet::new(), sizes: HashMap::new(), in_type: false, strict: false, resolved: Vec::new() };
     c.items(&program.items);
     c.resolved
 }
@@ -865,6 +883,8 @@ struct Checker<'a> {
     /// parent's: no type here).
     fields: HashMap<String, (String, bool)>,
     members: HashSet<String>,
+    /// Its sized arrays' elements ([`size_of`]).
+    sizes: HashMap<String, i64>,
     /// vJASS: checking a struct's, module's or interface's members.
     in_type: bool,
     /// Strict JASS ([`check_strict`]).
@@ -936,6 +956,16 @@ impl Checker<'_> {
                     // What every struct has (JassHelper's).
                     self.members.extend(["allocate", "deallocate", "create", "destroy", "getType", "typeid"].map(String::from));
                     self.in_type = true;
+                    if let TopLevel::Struct(st) = item {
+                        self.hidden_fields(st);
+                    }
+                    self.sizes = all_members(members)
+                        .into_iter()
+                        .filter_map(|m| match m {
+                            StructMember::Field(g) => Some((g.name.clone(), size_of(g)?)),
+                            _ => None,
+                        })
+                        .collect();
                     self.fields = all_members(members)
                         .into_iter()
                         .filter_map(|m| match m {
@@ -955,6 +985,7 @@ impl Checker<'_> {
                     }
                     self.current = None;
                     self.fields.clear();
+                    self.sizes.clear();
                     self.members.clear();
                     self.in_type = false;
                 }
@@ -1112,6 +1143,58 @@ impl Checker<'_> {
         }
     }
 
+    /// `hidden-field`: an instance field of `st` named as one of a struct it
+    /// extends (or of a module that one implements): two fields, the
+    /// parent's code reading its own.
+    fn hidden_fields(&mut self, st: &StructDecl) {
+        let mut at = st.extends.clone();
+        let mut theirs: HashMap<String, String> = HashMap::new();
+        for _ in 0..64 {
+            let Some(name) = at else { break };
+            let Some(m) = self.scope.all().find_map(|d| d.structs.get(&name)).cloned() else { break };
+            let modules: Vec<Members> = m.implements.iter().filter_map(|i| self.scope.all().find_map(|d| d.modules.get(i)).cloned()).collect();
+            for x in std::iter::once(&m).chain(&modules) {
+                for (f, ..) in x.fields.iter().filter(|f| !x.private.contains(&f.0)) {
+                    theirs.entry(f.clone()).or_insert_with(|| name.clone());
+                }
+            }
+            at = m.parent;
+        }
+        for m in all_members(&st.members) {
+            let StructMember::Field(g) = m else { continue };
+            if let Some(parent) = theirs.get(&g.name).filter(|_| !g.modifiers.is_static) {
+                let d = Diagnostic::warning(rule::HIDDEN_FIELD, format!("'{0}' is a second field: '{parent}', which '{1}' extends, has its own '{0}', and its code still reads that one (another value for it is set in 'create', not declared)", g.name, st.name), g.line);
+                self.push(d, None);
+            }
+        }
+    }
+
+    /// `array-bounds`: `name[index]`, a field's when `field` (`this.name`),
+    /// its index a number outside the size declared.
+    fn bounds(&mut self, name: &str, index: &Expr, field: bool) {
+        let i = match &index.kind {
+            ExprKind::IntLiteral(n) => *n,
+            ExprKind::Unary(UnaryOp::Neg, x) => match x.kind {
+                ExprKind::IntLiteral(n) => -n,
+                _ => return,
+            },
+            _ => return,
+        };
+        let size = if !field && self.locals.contains_key(name) {
+            None
+        } else if field || self.fields.contains_key(name) {
+            self.sizes.get(name).copied()
+        } else if self.members.contains(name) {
+            None
+        } else {
+            self.scope.global(name).flatten().and_then(|g| g.size)
+        };
+        if let Some(n) = size.filter(|n| i < 0 || i >= *n) {
+            let d = Diagnostic::warning(rule::ARRAY_BOUNDS, format!("'{name}' has {n} elements, 0 to {}: there's no {i}", n - 1), index.span.start_line);
+            self.push(d, Some(index.span));
+        }
+    }
+
     /// An array's index, an integer.
     fn index(&mut self, index: &Expr) {
         let ty = self.expr(index);
@@ -1239,6 +1322,9 @@ impl Checker<'_> {
             }
             Stmt::Set { name, index, op, value, line, .. } => {
                 let var = self.var(name, *line, None);
+                if let Some(i) = index {
+                    self.bounds(name, i, false);
+                }
                 if self.constant_fn && var.is_some() && !self.locals.contains_key(name) {
                     let d = Diagnostic::error(rule::CONSTANT_FUNCTION, format!("a constant function sets the global '{name}'"), *line);
                     self.push(d, None);
@@ -1317,6 +1403,11 @@ impl Checker<'_> {
             Stmt::SetMember { target, index, value, .. } => {
                 self.expr(target);
                 if let Some(i) = index {
+                    if let ExprKind::Member(o, f) = &target.kind
+                        && matches!(o.kind, ExprKind::This)
+                    {
+                        self.bounds(f, i, true);
+                    }
                     self.index(i);
                 }
                 self.expr(value);
@@ -1362,6 +1453,7 @@ impl Checker<'_> {
             ExprKind::ArrayAccess(name, index) => {
                 let var = self.var(name, line, Some(name_span(e.span, name)));
                 self.index(index);
+                self.bounds(name, index, false);
                 let var = var?;
                 if !var.array {
                     // vJASS: an element of a dynamic array, or a struct's `[]`.
@@ -1429,6 +1521,12 @@ impl Checker<'_> {
             ExprKind::Member(..) | ExprKind::MethodCall(..) | ExprKind::Index(..) => {
                 if let ExprKind::MethodCall(o, m, _) = &e.kind {
                     self.array_struct_call(o, m, e);
+                }
+                if let ExprKind::Index(a, i) = &e.kind
+                    && let ExprKind::Member(o, f) = &a.kind
+                    && matches!(o.kind, ExprKind::This)
+                {
+                    self.bounds(f, i, true);
                 }
                 for c in e.children() {
                     self.expr(c);

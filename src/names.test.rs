@@ -734,3 +734,53 @@ endfunction
     let p = Parser::parse_str_with(src, crate::Dialect::VJass).unwrap_or_else(|e| panic!("{}: {}", e.line, e.message));
     assert_eq!(check(&p, &[&common]).into_iter().map(|d| (d.line, d.message)).collect::<Vec<_>>(), []);
 }
+
+/// `hidden-field`: a child's field named as its parent's (or its module's)
+/// is a second one; a private one of the parent's, a static one aren't.
+#[test]
+fn a_childs_field_of_its_parents_name() {
+    let src = "\
+struct P
+    boolean q = false
+    private integer own
+endstruct
+struct M extends P
+endstruct
+struct C extends M
+    boolean q = true
+    integer own
+    static boolean s
+endstruct
+";
+    let found = found_vjass(src);
+    assert_eq!(found.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(), [(8, "hidden-field")], "{found:?}");
+    assert!(found[0].2.contains("'P', which 'C' extends"), "{found:?}");
+}
+
+/// `array-bounds`: an index written as a number, outside the size declared.
+#[test]
+fn an_index_outside_the_size_declared() {
+    let src = "\
+globals
+    integer array A[31]
+    integer array Any
+endglobals
+struct S
+    integer array f[4]
+    method m takes nothing returns nothing
+        set f[4] = 1
+        set this.f[3] = 1
+        set this.f[4] = this.f[5]
+    endmethod
+endstruct
+function F takes nothing returns nothing
+    local integer array B
+    set A[30] = A[31]
+    set A[-1] = 0
+    set Any[8000] = 0
+    set B[40] = 0
+endfunction
+";
+    let found: Vec<(usize, &str)> = found_vjass(src).iter().map(|f| (f.0, f.1)).collect();
+    assert_eq!(found, [(8, "array-bounds"), (10, "array-bounds"), (10, "array-bounds"), (15, "array-bounds"), (16, "array-bounds")]);
+}

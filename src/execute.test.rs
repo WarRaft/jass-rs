@@ -18,3 +18,11 @@ fn names_told_as_the_map_is_built() {
     check(&p, &mut d);
     assert_eq!(d.iter().map(|d| d.line).collect::<Vec<_>>(), [14, 15, 16]);
 }
+
+#[test]
+fn what_an_untold_name_begins_and_ends_with() {
+    let p = crate::parse_with("function F takes string id returns nothing\n    call ExecuteFunc(\"Race_\" + id)\n    call ExecuteFunc(id + \"_a\" + \"b\")\n    call ExecuteFunc(id)\nendfunction\n", crate::Dialect::Strict).unwrap();
+    let ends: Vec<(String, String)> = super::calls(&p).into_iter().map(|c| c.ends).collect();
+    let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(ends, [s("Race_", ""), s("", "b"), s("", "")]);
+}
