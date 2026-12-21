@@ -613,7 +613,7 @@ that takes arguments), and types:
   their own words (`array_struct`, which `wc3-build` says too).
 
 `names::comment_of` is the comment written for a declaration: the `//`
-lines right above it (a rule line like `//=====` ends it: that's a
+lines right above it (a declaration commented out, `// native A takes ...`, or a rule line like `//=====` ends it: that's a
 section's) and one after it on its line.
 
 A value whose type can't be known (an unknown name, another language's)

@@ -153,7 +153,8 @@ impl Doc {
 
 /// The doc comment of the declaration on `line` (from 1) of `src`: the
 /// `/** ... */` block ending right above it, else the `//` lines right
-/// above (not `//!` directives, not rules like `//=====`); its text
+/// above (not `//!` directives, not rules like `//=====`, not a declaration
+/// commented out: `// native A takes ...`); its text
 /// without the comment's marks. `None` when there's none.
 pub fn comment_above(src: &str, line: usize) -> Option<String> {
     let lines: Vec<&str> = parser_rs::lines::lines(src).collect();
@@ -183,10 +184,15 @@ pub fn comment_above_in(lines: &[&str], line: usize) -> Option<String> {
         return (!text.is_empty()).then_some(text);
     }
     let rule = |c: &str| !c.is_empty() && c.chars().all(|ch| matches!(ch, '=' | '-' | '*' | '/' | '#' | '~' | '_'));
+    let declares = |c: &str| {
+        let mut words = c.split_whitespace();
+        let native = words.next().map(|w| if w == "constant" { words.next().unwrap_or("") } else { w });
+        matches!(native, Some("native" | "function")) && words.nth(1) == Some("takes")
+    };
     let mut out = Vec::new();
     for l in above.iter().rev() {
         let Some(c) = l.trim().strip_prefix("//") else { break };
-        if c.starts_with('!') || rule(c.trim()) {
+        if c.starts_with('!') || rule(c.trim()) || declares(c) {
             break;
         }
         out.push(c.strip_prefix(' ').unwrap_or(c).trim_end());

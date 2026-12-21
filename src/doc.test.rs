@@ -38,3 +38,11 @@ fn patches_say_whose_version() {
     let d = parse("Text.\n@patch Blizzard 1.31.0.11889\n@patch UjAPI 1.0.1.9 or earlier\n@patch 1.00");
     assert_eq!(d.patches(), vec![("Blizzard", "1.31.0.11889"), ("UjAPI", "1.0.1.9")]);
 }
+
+#[test]
+fn a_declaration_commented_out_is_no_doc() {
+    let src = "// Of the frames.\n// native Old\t\ttakes boolean flag returns nothing // not active\nnative New takes nothing returns nothing\n// Says it.\nnative Next takes nothing returns nothing\n// native speakers know\nnative Last takes nothing returns nothing\n";
+    assert_eq!(comment_above(src, 3), None);
+    assert_eq!(comment_above(src, 5).as_deref(), Some("Says it."));
+    assert_eq!(comment_above(src, 7).as_deref(), Some("native speakers know"));
+}
