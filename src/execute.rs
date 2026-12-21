@@ -1,7 +1,10 @@
 //! `ExecuteFunc`'s name worked out as the map is built: what each call
 //! names, when its argument's value can be told without running it (a
-//! literal; `+` of those; a constant global, a local set once, of those),
-//! so it's a call of that function like any other (go to definition,
+//! literal; `+` of those; a constant global, a local set once, of those;
+//! `F.name` and `S.m.name` of a function and a struct's method of the
+//! file: JassHelper's name of it, `s__S_m`), so it's a call of that
+//! function like any other; a local set more than once, each time to a
+//! told value, calls one of those (`either`) (go to definition,
 //! references, rename, unused). One whose value is told only as the game
 //! runs is `dynamic-execute-func`'s error: nothing can say what it
 //! calls (so no function of no parameters can be told unused).
@@ -24,6 +27,13 @@ pub struct Call {
     /// When it isn't told: the text it surely begins and ends with
     /// (`"RaceMethods_" + id`: that and nothing).
     pub ends: (String, String),
+    /// When it isn't told but its local is only ever set to told values:
+    /// those, one of which it calls.
+    pub either: Vec<String>,
+    /// When it's a global, not a constant one (no local of the name): the
+    /// project says what it holds ([`assignments`] of every file), so
+    /// `dynamic-execute-func` is the project's to say.
+    pub global: Option<String>,
     /// The argument.
     pub arg: Span,
     pub line: usize,
@@ -46,25 +56,136 @@ pub fn calls(program: &Program) -> Vec<Call> {
             constants.insert(&g.name, e);
         }
     });
+    let named = Named::of(&program.items);
     let mut out = Vec::new();
-    each_function(&program.items, &mut |body| {
-        let f = Locals::of(body);
+    each_function(&program.items, &mut |params, body| {
+        let mut f = Locals::of(body);
+        f.declared.extend(params.iter().map(|p| p.name.as_str()));
+        f.named = &named;
         walk(body, &mut |name, args, line| {
             if name != "ExecuteFunc" || args.len() != 1 {
                 return;
             }
             let v = value(&args[0], &constants, &f, 0);
-            let ends = if v.is_some() { Default::default() } else { (end(&args[0], true, &constants, &f), end(&args[0], false, &constants, &f)) };
-            out.push(Call { ends, name: v.as_ref().map(|v| v.text.clone()), literal: v.and_then(|v| v.literal), arg: args[0].span, line });
+            let told = v.is_some();
+            let either = if told { Vec::new() } else { either(&args[0], &constants, &f) };
+            let global = match &args[0].kind {
+                ExprKind::Var(n) if !told && either.is_empty() && !f.declared.contains(n.as_str()) && !constants.contains_key(n.as_str()) => Some(n.clone()),
+                _ => None,
+            };
+            let ends = if told || !either.is_empty() { Default::default() } else { (end(&args[0], true, &constants, &f), end(&args[0], false, &constants, &f)) };
+            out.push(Call { ends, either, global, name: v.as_ref().map(|v| v.text.clone()), literal: v.and_then(|v| v.literal), arg: args[0].span, line });
         });
     });
+    out
+}
+
+/// JassHelper's names of `program`'s structs' methods (`s__S_m`): functions
+/// of the built script, for `ExecuteFunc("s__S_m")`.
+pub fn lowered(program: &Program) -> Vec<String> {
+    Named::of(&program.items).methods.into_iter().map(|(s, m)| format!("s__{s}_{m}")).collect()
+}
+
+/// Every value `program` gives a global that isn't an array (its
+/// initializer, each `set` where no local hides it): the global, and the
+/// value when it's told as the map is built (`None`: only as the game runs).
+pub fn assignments(program: &Program) -> Vec<(String, Option<String>)> {
+    let mut constants: HashMap<&str, &Expr> = HashMap::new();
+    let mut out = Vec::new();
+    let empty = Locals::none();
+    each_global(&program.items, &mut |g| {
+        if g.is_constant && !g.is_array && let Some(e) = &g.initializer {
+            constants.insert(&g.name, e);
+        }
+    });
+    each_global(&program.items, &mut |g| {
+        if !g.is_constant && !g.is_array && g.type_name == "string" && let Some(e) = &g.initializer {
+            out.push((g.name.clone(), value(e, &constants, &empty, 0).map(|v| v.text)));
+        }
+    });
+    let named = Named::of(&program.items);
+    each_function(&program.items, &mut |params, body| {
+        let mut f = Locals::of(body);
+        f.declared.extend(params.iter().map(|p| p.name.as_str()));
+        f.named = &named;
+        fn sets<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a str, &'a Expr)>) {
+            for s in stmts {
+                match s {
+                    Stmt::Set { name, index: None, value, .. } => out.push((name, value)),
+                    Stmt::If { branches, else_branch, .. } | Stmt::StaticIf { branches, else_branch, .. } => {
+                        branches.iter().for_each(|(_, b)| sets(b, out));
+                        else_branch.iter().for_each(|b| sets(b, out));
+                    }
+                    Stmt::Loop { body, .. } => sets(body, out),
+                    Stmt::Debug { stmt, .. } => sets(std::slice::from_ref(stmt), out),
+                    _ => {}
+                }
+            }
+        }
+        let mut found = Vec::new();
+        sets(body, &mut found);
+        for (n, v) in found.into_iter().filter(|(n, _)| !f.declared.contains(n)) {
+            out.push((n.to_string(), value(v, &constants, &f, 0).map(|v| v.text)));
+        }
+    });
+    out
+}
+
+/// The functions and structs' methods `program` declares: what `F.name`
+/// and `S.m.name` name.
+#[derive(Default)]
+struct Named<'a> {
+    functions: std::collections::HashSet<&'a str>,
+    methods: std::collections::HashSet<(&'a str, &'a str)>,
+}
+
+impl<'a> Named<'a> {
+    fn of(items: &'a [TopLevel]) -> Self {
+        let mut n = Named::default();
+        fn scan<'a>(items: &'a [TopLevel], n: &mut Named<'a>) {
+            for item in items {
+                match item {
+                    TopLevel::Function(f) => {
+                        n.functions.insert(&f.sig.name);
+                    }
+                    TopLevel::Library(l) => scan(&l.items, n),
+                    TopLevel::StaticIf { .. } => item.static_if_items().for_each(|i| scan(std::slice::from_ref(i), n)),
+                    TopLevel::Struct(s) => {
+                        for m in crate::ast::all_members(&s.members) {
+                            if let StructMember::Method(md) = m {
+                                n.methods.insert((&s.name, &md.sig.name));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        scan(items, &mut n);
+        n
+    }
+}
+
+/// The told values a local `e` names may hold, when every value it's set
+/// to (where declared, and each `set`) is told; else none.
+fn either(e: &Expr, constants: &HashMap<&str, &Expr>, locals: &Locals) -> Vec<String> {
+    let ExprKind::Var(n) = &e.kind else { return Vec::new() };
+    let Some(values) = locals.many.get(n.as_str()) else { return Vec::new() };
+    let mut out: Vec<String> = Vec::new();
+    for v in values {
+        match value(v, constants, locals, 1) {
+            Some(v) if !out.contains(&v.text) => out.push(v.text),
+            Some(_) => {}
+            None => return Vec::new(),
+        }
+    }
     out
 }
 
 /// `dynamic-execute-func`: an `ExecuteFunc` whose name is told only as the
 /// game runs.
 pub fn check(program: &Program, diags: &mut Vec<Diagnostic>) {
-    for c in calls(program).into_iter().filter(|c| c.name.is_none()) {
+    for c in calls(program).into_iter().filter(|c| c.name.is_none() && c.either.is_empty() && c.global.is_none()) {
         diags.push(
             Diagnostic::error(
                 parser_rs::rule::DYNAMIC_EXECUTE_FUNC,
@@ -77,22 +198,32 @@ pub fn check(program: &Program, diags: &mut Vec<Diagnostic>) {
 }
 
 /// A function's locals set once (where declared, never `set`): each its
-/// value.
+/// value; those set more (not arrays): every value they're set to.
 struct Locals<'a> {
     once: HashMap<&'a str, &'a Expr>,
+    many: HashMap<&'a str, Vec<&'a Expr>>,
+    /// Every local and parameter of the function: what hides a global.
+    declared: std::collections::HashSet<&'a str>,
+    named: &'a Named<'a>,
 }
 
+static NO_NAMES: std::sync::LazyLock<Named<'static>> = std::sync::LazyLock::new(Named::default);
+
 impl<'a> Locals<'a> {
+    fn none() -> Self {
+        Locals { once: HashMap::new(), many: HashMap::new(), declared: Default::default(), named: &NO_NAMES }
+    }
+
     fn of(body: &'a [Stmt]) -> Self {
         let mut declared: HashMap<&'a str, Option<&'a Expr>> = HashMap::new();
-        let mut set: Vec<&'a str> = Vec::new();
-        fn scan<'a>(stmts: &'a [Stmt], declared: &mut HashMap<&'a str, Option<&'a Expr>>, set: &mut Vec<&'a str>) {
+        let mut set: Vec<(&'a str, Option<&'a Expr>)> = Vec::new();
+        fn scan<'a>(stmts: &'a [Stmt], declared: &mut HashMap<&'a str, Option<&'a Expr>>, set: &mut Vec<(&'a str, Option<&'a Expr>)>) {
             for s in stmts {
                 match s {
                     Stmt::Local { name, initializer, is_array, .. } => {
                         declared.insert(name, if *is_array { None } else { initializer.as_ref() });
                     }
-                    Stmt::Set { name, .. } => set.push(name),
+                    Stmt::Set { name, index, value, .. } => set.push((name, index.is_none().then_some(value))),
                     Stmt::If { branches, else_branch, .. } | Stmt::StaticIf { branches, else_branch, .. } => {
                         branches.iter().for_each(|(_, b)| scan(b, declared, set));
                         else_branch.iter().for_each(|b| scan(b, declared, set));
@@ -104,8 +235,31 @@ impl<'a> Locals<'a> {
             }
         }
         scan(body, &mut declared, &mut set);
-        let once = declared.into_iter().filter(|(n, _)| !set.contains(n)).filter_map(|(n, e)| Some((n, e?))).collect();
-        Locals { once }
+        let mut many: HashMap<&'a str, Vec<&'a Expr>> = HashMap::new();
+        let mut broken: Vec<&'a str> = Vec::new();
+        for (n, v) in &set {
+            if !declared.contains_key(n) {
+                continue;
+            }
+            match v {
+                Some(v) => many.entry(n).or_default().push(v),
+                None => broken.push(n),
+            }
+        }
+        for (n, init) in &declared {
+            match (many.get_mut(n), init) {
+                (Some(vs), Some(init)) => vs.insert(0, init),
+                // Not set where declared: read before a set, the game
+                // stops the thread, so the sets are all it holds.
+                _ => {}
+            }
+        }
+        for n in broken {
+            many.remove(n);
+        }
+        let names = declared.keys().copied().collect();
+        let once = declared.into_iter().filter(|(n, _)| !set.iter().any(|(s, _)| s == n)).filter_map(|(n, e)| Some((n, e?))).collect();
+        Locals { once, many, declared: names, named: &NO_NAMES }
     }
 }
 
@@ -139,8 +293,22 @@ fn value(e: &Expr, constants: &HashMap<&str, &Expr>, locals: &Locals, depth: usi
         // A local first: it hides a global of its name.
         ExprKind::Var(n) => match locals.once.get(n.as_str()) {
             Some(init) => value(init, constants, locals, depth + 1),
-            None => value(constants.get(n.as_str())?, constants, &Locals { once: HashMap::new() }, depth + 1),
+            None if locals.many.contains_key(n.as_str()) => None,
+            None => value(constants.get(n.as_str())?, constants, &Locals::none(), depth + 1),
         },
+        // `F.name`, `S.m.name`: the name the build gives it (JassHelper's).
+        ExprKind::Member(o, name) if name == "name" => {
+            let local = |n: &str| locals.once.contains_key(n) || locals.many.contains_key(n);
+            let text = match &o.kind {
+                ExprKind::Var(f) if !local(f) && locals.named.functions.contains(f.as_str()) => f.clone(),
+                ExprKind::Member(s, m) => match &s.kind {
+                    ExprKind::Var(s) if !local(s) && locals.named.methods.contains(&(s.as_str(), m.as_str())) => format!("s__{s}_{m}"),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            Some(Value { text, literal: None })
+        }
         _ => None,
     }
 }
@@ -163,11 +331,11 @@ fn each_global_refs<'a>(items: impl Iterator<Item = &'a TopLevel>, f: &mut impl 
     }
 }
 
-/// Each function's and method's body.
-fn each_function<'a>(items: &'a [TopLevel], f: &mut impl FnMut(&'a [Stmt])) {
+/// Each function's and method's parameters and body.
+fn each_function<'a>(items: &'a [TopLevel], f: &mut impl FnMut(&'a [crate::ast::Param], &'a [Stmt])) {
     for item in items {
         match item {
-            TopLevel::Function(FunctionDecl { body, .. }) => f(body),
+            TopLevel::Function(FunctionDecl { sig, body }) => f(&sig.params, body),
             TopLevel::Library(l) => each_function(&l.items, f),
             TopLevel::StaticIf { .. } => {
                 for i in item.static_if_items() {
@@ -181,12 +349,12 @@ fn each_function<'a>(items: &'a [TopLevel], f: &mut impl FnMut(&'a [Stmt])) {
     }
 }
 
-fn methods<'a>(members: &'a [StructMember], f: &mut impl FnMut(&'a [Stmt])) {
+fn methods<'a>(members: &'a [StructMember], f: &mut impl FnMut(&'a [crate::ast::Param], &'a [Stmt])) {
     for m in crate::ast::all_members(members) {
         if let StructMember::Method(md) = m
             && let Some(body) = &md.body
         {
-            f(body);
+            f(&md.sig.params, body);
         }
     }
 }

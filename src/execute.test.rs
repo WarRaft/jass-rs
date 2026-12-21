@@ -16,7 +16,58 @@ fn names_told_as_the_map_is_built() {
     assert_eq!(c[3].literal, None);
     let mut d = Vec::new();
     check(&p, &mut d);
-    assert_eq!(d.iter().map(|d| d.line).collect::<Vec<_>>(), [14, 15, 16]);
+    // `twice` holds "A" or "B": one of those, no error; `changing`, a
+    // global, is the project's to say.
+    assert_eq!(c[4].either, ["A", "B"]);
+    assert_eq!((c[5].global.as_deref(), c[6].global.as_deref()), (None, Some("changing")));
+    assert_eq!(d.iter().map(|d| d.line).collect::<Vec<_>>(), [15]);
+    let a = assignments(&p);
+    assert_eq!(a, [("changing".to_string(), Some("X".to_string()))]);
+}
+
+#[test]
+fn what_globals_are_given() {
+    let src = "globals\n    string On = \"A\"\n    string Off\n    string array Many\nendglobals\nfunction F takes string Off returns nothing\n    local string On\n    set On = I2S(1)\n    set Off = I2S(2)\nendfunction\nfunction G takes nothing returns nothing\n    set On = \"B\" + \"C\"\n    set Off = I2S(3)\n    set Many[1] = I2S(4)\nendfunction\n";
+    let p = crate::parse_with(src, crate::lexer::Dialect::VJass).unwrap();
+    let a = assignments(&p);
+    let s = |n: &str, v: Option<&str>| (n.to_string(), v.map(String::from));
+    assert_eq!(a, [s("On", Some("A")), s("On", Some("BC")), s("Off", None)]);
+}
+
+#[test]
+fn names_of_functions_and_methods_and_locals_set_in_branches() {
+    let src = "struct S
+    static method m takes nothing returns nothing
+    endmethod
+endstruct
+function G takes nothing returns nothing
+endfunction
+function F takes boolean b returns nothing
+    local string s
+    local string t = \"X\"
+    if b then
+        set s = \"A\"
+    else
+        set s = G.name
+    endif
+    set t = I2S(1)
+    call ExecuteFunc(S.m.name)
+    call ExecuteFunc(G.name)
+    call ExecuteFunc(s)
+    call ExecuteFunc(t)
+    call ExecuteFunc(\"s__S_m\")
+endfunction
+";
+    let p = crate::parse_with(src, crate::lexer::Dialect::VJass).unwrap();
+    let c = calls(&p);
+    let names: Vec<Option<&str>> = c.iter().map(|c| c.name.as_deref()).collect();
+    assert_eq!(names, [Some("s__S_m"), Some("G"), None, None, Some("s__S_m")]);
+    assert_eq!(c[2].either, ["A", "G"]);
+    // `t` is set to what's told only as the game runs.
+    assert!(c[3].either.is_empty());
+    let mut d = Vec::new();
+    check(&p, &mut d);
+    assert_eq!(d.iter().map(|d| d.line).collect::<Vec<_>>(), [19]);
 }
 
 #[test]

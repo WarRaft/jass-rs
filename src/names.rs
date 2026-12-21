@@ -62,17 +62,49 @@ pub struct Global {
     pub type_name: String,
     pub is_array: bool,
     pub constant: bool,
-    /// vJASS: a sized array's elements, when the size is written as a number.
+    /// vJASS: a sized array's elements, when the size is told as the map
+    /// is built (`int_of`).
     pub size: Option<i64>,
+    /// A constant integer's value, when it's told as the map is built.
+    pub value: Option<i64>,
 }
 
-/// How many elements `integer array a[N]` has, `N` a number (a 2D array's,
-/// or one sized by a constant, isn't told here).
-fn size_of(g: &GlobalDecl) -> Option<i64> {
+/// How many elements `integer array a[N]` has, `N` told as the map is
+/// built (`int_of`: a number, constants and arithmetic of them; a 2D
+/// array's isn't told here).
+fn size_of(g: &GlobalDecl, constant: &dyn Fn(&str) -> Option<i64>) -> Option<i64> {
     match (&g.size, &g.height) {
-        (Some(Expr { kind: ExprKind::IntLiteral(n), .. }), None) => Some(*n),
+        (Some(e), None) => int_of(e, constant),
         _ => None,
     }
+}
+
+/// An integer expression's value told as the map is built: numbers,
+/// constants (`constant`: a name's value), `-`, `+ - * /` of them (none
+/// overflowing, no division by 0).
+pub fn int_of(e: &Expr, constant: &dyn Fn(&str) -> Option<i64>) -> Option<i64> {
+    fn go(e: &Expr, constant: &dyn Fn(&str) -> Option<i64>, depth: usize) -> Option<i64> {
+        if depth > 32 {
+            return None;
+        }
+        match &e.kind {
+            ExprKind::IntLiteral(n) => Some(*n),
+            ExprKind::Unary(UnaryOp::Neg, x) => go(x, constant, depth + 1)?.checked_neg(),
+            ExprKind::Var(n) => constant(n),
+            ExprKind::Binary(a, op, b) => {
+                let (a, b) = (go(a, constant, depth + 1)?, go(b, constant, depth + 1)?);
+                match op {
+                    BinOp::Add => a.checked_add(b),
+                    BinOp::Sub => a.checked_sub(b),
+                    BinOp::Mul => a.checked_mul(b),
+                    BinOp::Div => a.checked_div(b),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+    go(e, constant, 0)
 }
 
 /// What a program (or several) declares at the top level.
@@ -256,7 +288,11 @@ impl Declarations {
     }
 
     fn add_global(&mut self, g: &GlobalDecl) {
-        let v = Global { type_name: g.type_name.clone(), is_array: g.is_array, constant: g.is_constant, size: size_of(g) };
+        // Of the constants declared before it.
+        let globals = &self.globals;
+        let constant = |n: &str| globals.get(n).and_then(|g| g.value);
+        let value = (g.is_constant && !g.is_array && g.type_name == "integer").then(|| g.initializer.as_ref().and_then(|e| int_of(e, &constant))).flatten();
+        let v = Global { type_name: g.type_name.clone(), is_array: g.is_array, constant: g.is_constant, size: size_of(g, &constant), value };
         self.globals.entry(g.name.clone()).or_insert(v);
     }
 
@@ -677,7 +713,7 @@ pub fn check_strict(program: &Program, env: &[&Declarations]) -> Vec<Diagnostic>
 fn check_as(program: &Program, env: &[&Declarations], strict: bool) -> Vec<Diagnostic> {
     let own = Declarations::of(program);
     let scope = Scope { own: &own, env, libraries: Vec::new() };
-    let mut c = Checker { scope, out: Vec::new(), locals: HashMap::new(), returns: None, current: None, constant_fn: false, hidden_types: HashSet::new(), fields: HashMap::new(), members: HashSet::new(), sizes: HashMap::new(), in_type: false, strict, resolved: Vec::new() };
+    let mut c = Checker::new(scope, strict);
     c.items(&program.items);
     c.out.sort_by_key(|d| d.line);
     c.out
@@ -848,9 +884,35 @@ fn rename_expr(e: &mut Expr, overloaded: &HashSet<String>, calls: &Calls) {
 pub fn resolve_calls(program: &Program, env: &[&Declarations]) -> Vec<(Span, String, Vec<String>)> {
     let own = Declarations::of(program);
     let scope = Scope { own: &own, env, libraries: Vec::new() };
-    let mut c = Checker { scope, out: Vec::new(), locals: HashMap::new(), returns: None, current: None, constant_fn: false, hidden_types: HashSet::new(), fields: HashMap::new(), members: HashSet::new(), sizes: HashMap::new(), in_type: false, strict: false, resolved: Vec::new() };
+    let mut c = Checker::new(scope, false);
     c.items(&program.items);
     c.resolved
+}
+
+/// A call of a function declared nowhere: what its arguments are, and
+/// what's wanted of it where it's called (`code_natives` writes its
+/// declaration of them).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnknownCall {
+    pub name: String,
+    /// Each argument's type, when it's told.
+    pub args: Vec<Option<String>>,
+    /// The type wanted of its value (a `set`'s variable, an argument's
+    /// parameter, a condition's boolean ...); `None` when nothing says.
+    pub returns: Option<String>,
+    /// Called as a statement (`call F()`): returns nothing, as far as it says.
+    pub statement: bool,
+    pub line: usize,
+    start: (usize, usize),
+}
+
+/// Every call in `program` of a function neither it nor `env` declares.
+pub fn unknown_calls(program: &Program, env: &[&Declarations]) -> Vec<UnknownCall> {
+    let own = Declarations::of(program);
+    let scope = Scope { own: &own, env, libraries: Vec::new() };
+    let mut c = Checker::new(scope, false);
+    c.items(&program.items);
+    c.unknown_calls
 }
 
 /// A variable as a function sees it: its type, is it an array, is it a
@@ -892,6 +954,8 @@ struct Checker<'a> {
     /// Each call of an overloaded function: its span, the name, and the
     /// parameters of the overload it calls.
     resolved: Vec<(Span, String, Vec<String>)>,
+    /// The calls of functions declared nowhere ([`unknown_calls`]).
+    unknown_calls: Vec<UnknownCall>,
 }
 
 /// The span of `name` at the start of `span` (a call's, an array
@@ -900,7 +964,11 @@ fn name_span(span: Span, name: &str) -> Span {
     Span::new(span.start_line, span.start_col, span.start_line, span.start_col + name.chars().count())
 }
 
-impl Checker<'_> {
+impl<'a> Checker<'a> {
+    fn new(scope: Scope<'a>, strict: bool) -> Self {
+        Checker { scope, out: Vec::new(), locals: HashMap::new(), returns: None, current: None, constant_fn: false, hidden_types: HashSet::new(), fields: HashMap::new(), members: HashSet::new(), sizes: HashMap::new(), in_type: false, strict, resolved: Vec::new(), unknown_calls: Vec::new() }
+    }
+
     fn items(&mut self, items: &[TopLevel]) {
         for item in items {
             match item {
@@ -962,7 +1030,7 @@ impl Checker<'_> {
                     self.sizes = all_members(members)
                         .into_iter()
                         .filter_map(|m| match m {
-                            StructMember::Field(g) => Some((g.name.clone(), size_of(g)?)),
+                            StructMember::Field(g) => Some((g.name.clone(), size_of(g, &|n| self.constant(n))?)),
                             _ => None,
                         })
                         .collect();
@@ -1007,7 +1075,15 @@ impl Checker<'_> {
 
     /// `ty` (a value's) where `want` is wanted, `what` saying where.
     fn expect(&mut self, ty: Option<Ty>, want: &str, what: impl FnOnce() -> String, line: usize, span: Option<Span>) {
-        let Some(ty) = ty else { return };
+        let Some(ty) = ty else {
+            // A call of a function declared nowhere: what's wanted of it.
+            if let Some(s) = span
+                && let Some(u) = self.unknown_calls.iter_mut().rev().find(|u| u.start == (s.start_line, s.start_col) && u.returns.is_none())
+            {
+                u.returns = Some(want.to_string());
+            }
+            return;
+        };
         // A type that isn't known was reported as unknown already.
         if !self.scope.type_known(want) || self.scope.assignable(&ty, want) {
             return;
@@ -1171,15 +1247,16 @@ impl Checker<'_> {
 
     /// `array-bounds`: `name[index]`, a field's when `field` (`this.name`),
     /// its index a number outside the size declared.
+    /// A constant integer global's value seen here (no local hiding it).
+    fn constant(&self, n: &str) -> Option<i64> {
+        if self.locals.contains_key(n) || self.members.contains(n) {
+            return None;
+        }
+        self.scope.global(n).flatten().filter(|g| g.constant).and_then(|g| g.value)
+    }
+
     fn bounds(&mut self, name: &str, index: &Expr, field: bool) {
-        let i = match &index.kind {
-            ExprKind::IntLiteral(n) => *n,
-            ExprKind::Unary(UnaryOp::Neg, x) => match x.kind {
-                ExprKind::IntLiteral(n) => -n,
-                _ => return,
-            },
-            _ => return,
-        };
+        let Some(i) = int_of(index, &|n| self.constant(n)) else { return };
         let size = if !field && self.locals.contains_key(name) {
             None
         } else if field || self.fields.contains_key(name) {
@@ -1218,6 +1295,9 @@ impl Checker<'_> {
         let sig = match self.scope.function(name) {
             None => {
                 self.unknown("the function", name, line, span);
+                let args = types.iter().map(|t| t.as_ref().filter(|t| !matches!(t, Ty::Nothing)).map(|t| t.name().to_string())).collect();
+                let start = span.map_or((0, 0), |s| (s.start_line, s.start_col));
+                self.unknown_calls.push(UnknownCall { name: name.to_string(), args, returns: None, statement: span.is_none(), line, start });
                 return None;
             }
             Some(None) => return None,

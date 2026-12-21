@@ -17,7 +17,10 @@ source with it).
   inlined, empty ones dropped with their calls, for the names the project
   chooses), `execute.rs` (`ExecuteFunc`'s name worked out as the map is
   built: a literal, `+` of them, constants and locals set once of them;
-  `dynamic-execute-func` where it can't be), `declarations.rs` (the site's base, given
+  a local set to several (`either`), `F.name` / `S.m.name`; a global's
+  left to the project (`global`, with every file's `assignments`);
+  `dynamic-execute-func` where it can't be; `lowered()`, the names a
+  build gives methods), `memhack.rs`, `declarations.rs` (the site's base, given
   while running), `array_struct.rs`, `string_hash.rs`,
   `query.rs`, `html.rs`, `printer.rs`, `main.rs`.
 - **Build / test:** `cargo test`; `UPDATE_SNAPSHOTS=1 cargo test --test
@@ -601,10 +604,18 @@ that takes arguments), and types:
   array (an index is an integer).
 - `array-bounds` (vJASS): an index written as a number outside the size
   the array is declared with, a number too (globals, a struct's fields
-  as `f[i]` and `this.f[i]`); an index or a size worked out isn't told.
+  as `f[i]` and `this.f[i]`); an index and a size of constants and
+  `+ - * /` are worked out (`int_of`), a loop's variable isn't.
+- `memhack`: a function taking `code` and returning `integer` or the
+  other way (the return bug), a local named as a global of another type
+  (or its `l__` name).
+- `network-address` (off): a URL or an IP in a string.
 - `hidden-field` (vJASS): an instance field named as one of a struct it
   extends (or of a module that one implements), private ones aside: the
   build makes two.
+- `names::unknown_calls`: the calls of functions declared nowhere, with
+  each argument's type and the type the call's value is wanted as (MCP
+  `code_natives`).
 - `constant-assignment`: a constant set.
 - `array-struct` (vJASS, JassHelper's manual, Array structs): a struct
   `extends array` has no instances allocated, so `lint` reports a

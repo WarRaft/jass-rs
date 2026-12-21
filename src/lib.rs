@@ -18,6 +18,7 @@ pub mod html;
 pub mod leak;
 pub mod lexer;
 pub mod lint;
+pub mod memhack;
 pub mod names;
 pub mod parser;
 pub mod printer;

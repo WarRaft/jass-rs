@@ -286,8 +286,8 @@ pub fn fix_with(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, outs
 }
 
 /// `src` (read in `dialect`) without the globals `globals` and the
-/// functions `functions` it declares at its top (in a `globals` block or
-/// outside, not in a library): what the project finds unused
+/// functions `functions` it declares at its top or in a library or a
+/// scope (in a `globals` block or outside): what the project finds unused
 /// (`unused-global`, `unused-function`). A global goes only alone on its
 /// line and when its value does at most `@effect read`; a function, its
 /// lines from `function` to `endfunction`. The text, and how many of each
@@ -304,10 +304,21 @@ pub fn remove(src: &str, dialect: Dialect, globals: &std::collections::HashSet<S
     let scope = Scope::default();
     let line_chars = |from: usize, to: usize| -> Vec<usize> { (text.at(from, 1)..text.at(to + 1, 1)).collect() };
     let (mut chars, mut ng, mut nf) = (Vec::new(), 0, 0);
+    // The top's items and those of its libraries and scopes.
+    fn flat<'a>(items: &'a [TopLevel], out: &mut Vec<&'a TopLevel>) {
+        for i in items {
+            match i {
+                TopLevel::Library(l) => flat(&l.items, out),
+                _ => out.push(i),
+            }
+        }
+    }
+    let mut items = Vec::new();
+    flat(&program.items, &mut items);
     let mut global = |g: &crate::ast::GlobalDecl, chars: &mut Vec<usize>| {
         // Not on a line of `globals` or `endglobals`.
         let alone = !toks.iter().any(|t| t.line == g.line && matches!(t.kind, TokenKind::Keyword(Kw::Globals | Kw::EndGlobals)));
-        let one = program.items.iter().filter_map(|i| match i {
+        let one = items.iter().filter_map(|i| match i {
             TopLevel::Globals(gs) => Some(gs.iter().filter(|x| x.line == g.line).count()),
             TopLevel::Global(x) => Some(usize::from(x.line == g.line)),
             _ => None,
@@ -318,7 +329,7 @@ pub fn remove(src: &str, dialect: Dialect, globals: &std::collections::HashSet<S
             ng += 1;
         }
     };
-    for item in &program.items {
+    for item in items.iter().copied() {
         match item {
             TopLevel::Globals(gs) => gs.iter().for_each(|g| global(g, &mut chars)),
             TopLevel::Global(g) => global(g, &mut chars),
@@ -344,6 +355,80 @@ pub fn remove(src: &str, dialect: Dialect, globals: &std::collections::HashSet<S
         return (src.to_string(), 0, 0);
     }
     (out, ng, nf)
+}
+
+/// Where a symbol of `src`'s top is (`code_move`): a function, from its
+/// comment lines right above it to `endfunction`; a global, its line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Extent {
+    /// Lines from 1, both in.
+    pub first: usize,
+    pub last: usize,
+    pub function: bool,
+}
+
+/// [`Extent`] of `name` at `src`'s top (not in a library or scope: moved
+/// out, what sees it would change), alone on its lines; or why not.
+pub fn top_extent(src: &str, dialect: Dialect, name: &str) -> Result<Extent, String> {
+    use crate::ast::TopLevel;
+    let program = crate::parse_with(src, dialect).map_err(|e| format!("the file doesn't parse ({}:{}): {}", e.line, e.col, e.message))?;
+    let lexed = tokenize_lossy(src, dialect.spec());
+    let toks: Vec<&Token> = lexed.tokens.iter().filter(|t| !matches!(t.kind, TokenKind::Eof)).collect();
+    let lines: Vec<&str> = parser_rs::lines::lines(src).collect();
+    for item in &program.items {
+        match item {
+            TopLevel::Function(f) if f.sig.name == name => {
+                let first = f.sig.line;
+                let at = toks.partition_point(|t| t.line < first);
+                let end = toks[at..].iter().find(|t| matches!(t.kind, TokenKind::Keyword(Kw::EndFunction))).map(|t| t.line).ok_or("no endfunction")?;
+                let before_on_first = toks[..at].last().is_some_and(|t| t.line == first);
+                let after_on_last = toks.get(toks.partition_point(|t| t.line <= end)).is_some_and(|t| t.line == end);
+                if before_on_first || after_on_last {
+                    return Err(format!("'{name}' shares a line with other code"));
+                }
+                // Its comment lines right above it go with it.
+                let mut top = first;
+                while top > 1 && lines.get(top - 2).is_some_and(|l| l.trim_start().starts_with("//")) {
+                    top -= 1;
+                }
+                return Ok(Extent { first: top, last: end, function: true });
+            }
+            TopLevel::Globals(gs) => {
+                if let Some(g) = gs.iter().find(|g| g.name == name) {
+                    if gs.iter().filter(|x| x.line == g.line).count() > 1 {
+                        return Err(format!("'{name}' shares its line with another global"));
+                    }
+                    return Ok(Extent { first: g.line, last: g.line, function: false });
+                }
+            }
+            TopLevel::Global(g) if g.name == name => {
+                return Ok(Extent { first: g.line, last: g.line, function: false });
+            }
+            _ => {}
+        }
+    }
+    let mut libs = Vec::new();
+    fn find<'a>(items: &'a [TopLevel], name: &str, out: &mut Vec<&'a str>) {
+        for i in items {
+            if let TopLevel::Library(l) = i {
+                let here = l.items.iter().any(|x| match x {
+                    TopLevel::Function(f) => f.sig.name == name,
+                    TopLevel::Globals(gs) => gs.iter().any(|g| g.name == name),
+                    TopLevel::Global(g) => g.name == name,
+                    _ => false,
+                });
+                if here {
+                    out.push(&l.name);
+                }
+                find(&l.items, name, out);
+            }
+        }
+    }
+    find(&program.items, name, &mut libs);
+    match libs.first() {
+        Some(l) => Err(format!("'{name}' is in {l}: moved out of it, what sees it would change (its private and public names, its requires)")),
+        None => Err(format!("no function or global '{name}' at the file's top")),
+    }
 }
 
 /// A fix that can be made alone at some lines (the editor's light bulb):

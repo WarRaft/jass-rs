@@ -45,6 +45,7 @@ pub fn lint_with(program: &Program, options: &Options) -> Vec<Diagnostic> {
     check_duplicate_global_names(program, &mut diags);
     lint_items(&program.items, &mut diags);
     crate::execute::check(program, &mut diags);
+    diags.extend(crate::memhack::lint(program));
     if !options.strict {
         diags.extend(crate::leak::redundant(program));
     }

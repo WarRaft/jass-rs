@@ -784,3 +784,58 @@ endfunction
     let found: Vec<(usize, &str)> = found_vjass(src).iter().map(|f| (f.0, f.1)).collect();
     assert_eq!(found, [(8, "array-bounds"), (10, "array-bounds"), (10, "array-bounds"), (15, "array-bounds"), (16, "array-bounds")]);
 }
+
+/// Sizes and indexes worked out of constants and arithmetic.
+#[test]
+fn an_index_worked_out_of_constants() {
+    let src = "\
+globals
+    constant integer N = 4
+    constant integer M = N * 2 - 1
+    integer array A[N + 1]
+    integer changing = 3
+endglobals
+function F takes nothing returns nothing
+    local integer N2 = 9
+    set A[N] = 0
+    set A[N + 1] = 0
+    set A[M] = 0
+    set A[changing + 9] = 0
+    set A[N2] = 0
+    set A[M / 0] = 0
+endfunction
+";
+    let found: Vec<(usize, &str)> = found_vjass(src).iter().map(|f| (f.0, f.1)).collect();
+    assert_eq!(found, [(10, "array-bounds"), (11, "array-bounds")]);
+}
+
+/// Calls of functions declared nowhere: their arguments' types and what's
+/// wanted of them.
+#[test]
+fn calls_of_functions_declared_nowhere() {
+    let src = "\
+native GetUnitX takes unit u returns real
+function F takes unit u returns boolean
+    local integer i = ReadMemory(0x6F000000 + 8)
+    call WriteMemory(i, 1.5, \"x\")
+    set i = ReadMemory(i)
+    if IsOn() then
+        return Check(u, GetUnitX(u))
+    endif
+    return false
+endfunction
+";
+    let p = crate::parse_with(src, crate::lexer::Dialect::VJass).unwrap();
+    let u: Vec<(String, Vec<Option<String>>, Option<String>, bool)> = unknown_calls(&p, &[]).into_iter().map(|u| (u.name, u.args, u.returns, u.statement)).collect();
+    let s = |x: &str| Some(x.to_string());
+    assert_eq!(
+        u,
+        [
+            ("ReadMemory".into(), vec![s("integer")], s("integer"), false),
+            ("WriteMemory".into(), vec![s("integer"), s("real"), s("string")], None, true),
+            ("ReadMemory".into(), vec![s("integer")], s("integer"), false),
+            ("IsOn".into(), vec![], s("boolean"), false),
+            ("Check".into(), vec![s("unit"), s("real")], s("boolean"), false),
+        ]
+    );
+}
