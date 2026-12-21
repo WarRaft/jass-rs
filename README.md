@@ -904,8 +904,10 @@ all of them, and the fixes that read the program (`empty-if`,
 - **One meaning only.** A fix is found by tokens, then proved: the file
   fixed must parse in its dialect to the same program (its tree, lines
   and empty `else`s aside). Of a fix whose places together don't, those
-  that do one by one are made (up to 64 places), else none. Code that
-  doesn't parse is left as it is.
+  that do one by one are made (up to 64 places), else none. Every
+  comment stays too (`Lexer::comments`, compared by their words): a fix
+  that would take one out isn't made there. Code that doesn't parse is
+  left as it is.
 - **Strict JASS stays the game's.** `empty-else` and
   `redundant-parentheses` are made in every dialect; `redundant-call`,
   `redundant-set`, `redundant-local`, `redundant-nothing` (`takes

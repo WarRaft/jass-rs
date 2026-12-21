@@ -468,3 +468,21 @@ fn an_unread_local_leaves_its_call() {
     let src = "globals\n    integer array m\nendglobals\nfunction R takes integer a returns integer\n    return m[a]\nendfunction\nfunction F takes integer a returns nothing\n    local integer v = R(a)\nendfunction\n";
     assert_eq!(text(src, Dialect::Strict), src);
 }
+
+#[test]
+fn a_fix_never_takes_a_comment_out() {
+    // An empty else with a comment in it stays; the one without goes.
+    let src = "function F takes boolean b returns nothing\n    if b then\n        call DoNothing()\n    else\n        // later: the other side\n    endif\n    if b then\n        call DoNothing()\n    else\n    endif\nendfunction\n";
+    let out = fix(src, Dialect::Strict, |_| true);
+    assert!(out.text.contains("// later: the other side"), "{}", out.text);
+    assert_eq!(out.text.matches("else").count(), 1, "{}", out.text);
+    assert_eq!(crate::lexer::Lexer::comments(&out.text, Dialect::Strict), crate::lexer::Lexer::comments(src, Dialect::Strict));
+}
+
+#[test]
+fn comments_compared_by_their_words() {
+    let a = crate::lexer::Lexer::comments("// a  b\nfunction F takes nothing returns nothing\nendfunction\n", Dialect::VJass);
+    let b = crate::lexer::Lexer::comments("function F takes nothing returns nothing\n        //   a b\nendfunction\n/* x */\n", Dialect::VJass);
+    assert_eq!(a, vec!["// a b"]);
+    assert_eq!(b, vec!["/* x */", "// a b"]);
+}

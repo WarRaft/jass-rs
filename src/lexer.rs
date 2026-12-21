@@ -259,6 +259,32 @@ impl Lexer {
     pub fn tokenize_with(src: &str, dialect: Dialect) -> Result<Vec<Token>, ParseError> {
         parser_rs::tokenize(src, dialect.spec())
     }
+
+    /// Every comment of `src`, its words joined by one space (so lines
+    /// indented again are the same), sorted: what code that moves or
+    /// fixes lines must keep, compared before and after.
+    pub fn comments(src: &str, dialect: Dialect) -> Vec<String> {
+        let lexed = parser_rs::lexer::tokenize_lossy(src, dialect.spec());
+        // Where each line starts, in chars, broken as the cursor breaks them.
+        let chars: Vec<char> = src.chars().collect();
+        let mut starts = vec![0usize, 0];
+        for (i, &c) in chars.iter().enumerate() {
+            if c == '\n' || (c == '\r' && chars.get(i + 1) != Some(&'\n')) {
+                starts.push(i + 1);
+            }
+        }
+        let at = |line: usize, col: usize| starts.get(line).map_or(chars.len(), |s| (s + col - 1).min(chars.len()));
+        let mut out: Vec<String> = lexed
+            .comments
+            .iter()
+            .map(|s| {
+                let text: String = chars[at(s.start_line, s.start_col)..at(s.end_line, s.end_col).max(at(s.start_line, s.start_col))].iter().collect();
+                text.split_whitespace().collect::<Vec<_>>().join(" ")
+            })
+            .collect();
+        out.sort();
+        out
+    }
 }
 
 #[cfg(test)]

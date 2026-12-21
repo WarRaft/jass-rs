@@ -216,6 +216,8 @@ pub fn fix(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool) -> Fixed 
 pub fn fix_with(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, outside: &[Wrapper]) -> Fixed {
     let mut out = Fixed { text: src.to_string(), counts: Vec::new() };
     let Some(mut want) = meaning(src, dialect, &[]) else { return out };
+    // Every comment stays: a fix that takes one out isn't made there.
+    let said = crate::lexer::Lexer::comments(src, dialect);
     // Again while something changes: a set gone may leave its local unused.
     for _ in 0..8 {
         let before = out.text.clone();
@@ -229,7 +231,7 @@ pub fn fix_with(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, outs
                 continue;
             }
             let (text, n) = apply(&out.text, dialect);
-            if n > 0 && let Some(m) = meaning(&text, dialect, &[]) {
+            if n > 0 && crate::lexer::Lexer::comments(&text, dialect) == said && let Some(m) = meaning(&text, dialect, &[]) {
                 want = m;
                 out.text = text;
                 match out.counts.iter_mut().find(|(k, _)| *k == name) {
@@ -250,7 +252,7 @@ pub fn fix_with(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, outs
             // What the fixed text must mean: the program, but for the lines
             // the places take out of it (an unused local's).
             let old = places.iter().any(|p| !p.gone.is_empty() || p.inv.is_some() || p.chain.is_some() || p.call.is_some() || !p.calls.is_empty()).then(|| tree(&out.text, dialect)).flatten();
-            let keeps = |fixed: &str, chosen: &[&Place]| keeps(fixed, dialect, old.as_ref(), &want, chosen);
+            let keeps = |fixed: &str, chosen: &[&Place]| crate::lexer::Lexer::comments(fixed, dialect) == said && keeps(fixed, dialect, old.as_ref(), &want, chosen);
             let made = |chosen: &[&Place]| apply_edits(&out.text, &edits(&text, chosen));
             let every: Vec<&Place> = places.iter().collect();
             let all = made(&every);
@@ -454,6 +456,7 @@ pub fn actions_with(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, 
     // Read only when some place is there: most lines have none.
     let mut want: Option<Option<String>> = None;
     let mut old = None;
+    let mut said: Option<Vec<String>> = None;
     let read = Read::new(src, dialect, Some((from, to)), outside);
     for kind in FIXES {
         if (!kind.strict && dialect == Dialect::Strict) || !on(kind) {
@@ -471,7 +474,11 @@ pub fn actions_with(src: &str, dialect: Dialect, on: impl Fn(&FixKind) -> bool, 
         if here.iter().any(|p| !p.gone.is_empty() || p.inv.is_some() || p.chain.is_some() || p.call.is_some()) && old.is_none() {
             old = tree(src, dialect);
         }
-        let proved = |chosen: &[&Place]| keeps(&apply_edits(src, &edits(&text, chosen)), dialect, old.as_ref(), &want, chosen);
+        let said = said.get_or_insert_with(|| crate::lexer::Lexer::comments(src, dialect));
+        let proved = |chosen: &[&Place]| {
+            let fixed = apply_edits(src, &edits(&text, chosen));
+            crate::lexer::Lexer::comments(&fixed, dialect) == *said && keeps(&fixed, dialect, old.as_ref(), &want, chosen)
+        };
         let kept = if proved(&here) {
             here
         } else {
