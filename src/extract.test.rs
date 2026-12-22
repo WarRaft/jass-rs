@@ -140,3 +140,99 @@ fn in_a_library_private_stays_private_and_crlf_stays() {
     let e = extract_function(src, D, 3, 4, "G").unwrap();
     assert_eq!(e.text, "library L\r\n    private function G takes nothing returns nothing\r\n        call DoNothing()\r\n        call DoNothing()\r\n    endfunction\r\n\r\n    private function F takes nothing returns nothing\r\n        call G()\r\n    endfunction\r\nendlibrary\r\n");
 }
+
+/// The columns of `what` on line `line` of `src` (from 1, the end just after).
+fn cols(src: &str, line: usize, what: &str) -> ((usize, usize), (usize, usize)) {
+    let l = src.lines().nth(line - 1).unwrap();
+    let at = l.find(what).unwrap() + 1;
+    ((line, at), (line, at + what.len()))
+}
+
+#[test]
+fn an_expression_made_a_local_set_above_its_statement() {
+    let src = "\
+globals
+    real Speed = 2.0
+endglobals
+function Move takes unit u, real d returns nothing
+    local real x = GetUnitX(u)
+    call SetUnitX(u, x + d * Speed)
+endfunction
+";
+    let (a, b) = cols(src, 6, "d * Speed");
+    let l = extract_local(src, D, a, b, "step", &Default::default()).unwrap();
+    assert_eq!(l.type_name, "real");
+    assert_eq!(l.line, 6);
+    assert_eq!(
+        l.text,
+        "\
+globals
+    real Speed = 2.0
+endglobals
+function Move takes unit u, real d returns nothing
+    local real x = GetUnitX(u)
+    local real step
+    set step = d * Speed
+    call SetUnitX(u, x + step)
+endfunction
+"
+    );
+    // Spaces around the selection left out; a literal is the local's own value.
+    let (a, b) = cols(src, 6, " Speed)");
+    let l = extract_local(src, D, a, (b.0, b.1 - 1), "s", &Default::default()).unwrap();
+    assert!(l.text.contains("    local real s\n    set s = Speed\n    call SetUnitX(u, x + d * s)\n"), "{}", l.text);
+    let src2 = "function F takes nothing returns integer\n    return 7 * 3\nendfunction\n";
+    let (a, b) = cols(src2, 2, "7 * 3");
+    let l = extract_local(src2, D, a, b, "n", &Default::default()).unwrap();
+    assert_eq!(l.text, "function F takes nothing returns integer\n    local integer n = 7 * 3\n    return n\nendfunction\n");
+}
+
+#[test]
+fn a_locals_initial_value_made_a_local_right_above_it() {
+    let src = "function F takes integer a returns boolean\n    local integer b = 1\n    local boolean c = (a + b) > 3\n    return c\nendfunction\n";
+    let (a, b) = cols(src, 3, "(a + b)");
+    let l = extract_local(src, D, a, b, "sum", &Default::default()).unwrap();
+    assert_eq!(l.text, "function F takes integer a returns boolean\n    local integer b = 1\n    local integer sum = (a + b)\n    local boolean c = sum > 3\n    return c\nendfunction\n");
+    // Inside its parentheses: the same.
+    let (a, b) = cols(src, 3, "a + b");
+    assert_eq!(extract_local(src, D, a, b, "sum", &Default::default()).unwrap().type_name, "integer");
+    let (a, b) = cols(src, 3, "(a + b) > 3");
+    assert_eq!(extract_local(src, D, a, b, "big", &Default::default()).unwrap().type_name, "boolean");
+}
+
+#[test]
+fn an_expression_made_at_another_time_isnt_extracted() {
+    let src = "\
+globals
+    integer array A
+endglobals
+native GetUnitY takes unit u returns real
+function F takes unit u, integer i returns nothing
+    if u != null and GetUnitX(u) > 0 then
+    elseif A[i] > 0 then
+    endif
+    call SetUnitX(u, GetUnitY(u) + I2R(i))
+    call SetUnitY(u, I2R(i) + GetUnitY(u))
+    debug call BJDebugMsg(I2S(i + 1))
+endfunction
+";
+    let err = |l, w: &str| {
+        let (a, b) = cols(src, l, w);
+        extract_local(src, D, a, b, "v", &Default::default()).unwrap_err()
+    };
+    assert!(err(6, "GetUnitX(u)").contains("and/or"));
+    assert!(err(7, "A[i]").contains("elseif"));
+    assert!(err(10, "GetUnitY(u)").contains("a call before it"));
+    assert!(err(11, "i + 1").contains("debug"));
+    assert!(err(9, "u, Get").contains("whole expression"));
+    // Before every call of its statement: fine.
+    let (a, b) = cols(src, 9, "GetUnitY(u)");
+    assert_eq!(extract_local(src, D, a, b, "y", &Default::default()).unwrap().type_name, "real");
+    // A taken name, a call of nothing, an unknown type.
+    let (a, b) = cols(src, 10, "I2R(i)");
+    assert!(extract_local(src, D, a, b, "i", &Default::default()).unwrap_err().contains("taken"));
+    assert!(extract_local(src, D, a, b, "A", &Default::default()).unwrap_err().contains("taken"));
+    let src2 = "function G takes nothing returns nothing\nendfunction\nfunction F takes nothing returns nothing\n    call H(G())\nendfunction\n";
+    let (a, b) = cols(src2, 4, "G()");
+    assert!(extract_local(src2, D, a, b, "v", &Default::default()).unwrap_err().contains("nothing"));
+}

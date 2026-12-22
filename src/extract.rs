@@ -17,6 +17,18 @@
 //! around them, a local array (JASS can't pass one), a local they declare
 //! that's used after them, lines that aren't whole statements of one
 //! block, a method's lines.
+//!
+//! Extract Local ([`extract_local`]): an expression selected made a local
+//! of the function, the expression's place its name. JASS declares
+//! locals at a function's top: the local goes after its last one, set
+//! right above the statement (`set n = e`); an expression of a local's
+//! initial value makes a local declared right above that one, and one
+//! that reads nothing (literals) is the local's own initial value. Its
+//! type is the expression's (a literal's, a name's, a call's, an
+//! operator's). Refused when it would be made at another time: the right
+//! side of an `and`/`or` that calls or reads an array (made only when the
+//! left lets it), after a call of its statement when it reads a name (the
+//! call may change it), an `elseif`'s condition, a `debug` statement's.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -58,9 +70,7 @@ pub fn extract_function(src: &str, dialect: Dialect, first: usize, last: usize, 
     let lines: Vec<&str> = parser_rs::lines::split_inclusive(src).collect();
     let code = |n: usize| lines.get(n - 1).is_some_and(|l| !l.trim().is_empty() && !l.trim_start().starts_with("//"));
     // One name of the dialect: no keyword, no number.
-    let named = parser_rs::tokenize_lossy(name, dialect.spec());
-    let is_name = named.errors.is_empty() && matches!(named.tokens.as_slice(), [t, _] if matches!(t.kind, TokenKind::Ident(_)));
-    if !is_name {
+    if !is_name(name, dialect) {
         return Err(format!("'{name}' isn't a name"));
     }
     let (mut first, mut last) = (first.max(1), last.min(lines.len()));
@@ -232,9 +242,15 @@ pub fn extract_function(src: &str, dialect: Dialect, first: usize, last: usize, 
     Ok(Extracted { text: out, line: top, params, returns, from: f.sig.name.clone() })
 }
 
+/// Whether `name` is one name of the dialect: no keyword, no number.
+pub(crate) fn is_name(name: &str, dialect: Dialect) -> bool {
+    let named = parser_rs::tokenize_lossy(name, dialect.spec());
+    named.errors.is_empty() && matches!(named.tokens.as_slice(), [t, _] if matches!(t.kind, TokenKind::Ident(_)))
+}
+
 /// The function holding line `line`, its `endfunction`'s line, whether
 /// it's private: at the top or in a library or scope.
-fn function_at<'a>(items: &'a [TopLevel], line: usize, end_of: &dyn Fn(usize) -> Option<usize>) -> Option<(&'a FunctionDecl, usize, bool)> {
+pub(crate) fn function_at<'a>(items: &'a [TopLevel], line: usize, end_of: &dyn Fn(usize) -> Option<usize>) -> Option<(&'a FunctionDecl, usize, bool)> {
     for i in items {
         match i {
             TopLevel::Function(f) if f.sig.line < line => {
@@ -251,7 +267,7 @@ fn function_at<'a>(items: &'a [TopLevel], line: usize, end_of: &dyn Fn(usize) ->
 }
 
 /// A statement's last line.
-fn stmt_end(s: &Stmt, endloops: &[usize]) -> usize {
+pub(crate) fn stmt_end(s: &Stmt, endloops: &[usize]) -> usize {
     match s {
         Stmt::If { end_line, .. } | Stmt::StaticIf { end_line, .. } => *end_line,
         Stmt::Loop { body, line } => {
@@ -287,7 +303,7 @@ fn block_of(body: &[Stmt], first: usize, last: usize, end: &dyn Fn(&Stmt) -> usi
 }
 
 /// `s` and every statement in it, each with whether a loop of `s` is around it.
-fn visit(s: &Stmt, f: &mut dyn FnMut(&Stmt, bool), in_loop: bool) {
+pub(crate) fn visit(s: &Stmt, f: &mut dyn FnMut(&Stmt, bool), in_loop: bool) {
     f(s, in_loop);
     match s {
         Stmt::If { branches, else_branch, .. } | Stmt::StaticIf { branches, else_branch, .. } => {
@@ -308,7 +324,7 @@ fn visit(s: &Stmt, f: &mut dyn FnMut(&Stmt, bool), in_loop: bool) {
 }
 
 /// Whether `e` reads a name or calls: its value may differ when made later.
-fn reads_anything(e: &Expr) -> bool {
+pub(crate) fn reads_anything(e: &Expr) -> bool {
     let mut found = false;
     crate::walk::exprs(e, false, &mut |x, _| {
         if matches!(x.kind, ExprKind::Call(..) | ExprKind::MethodCall(..) | ExprKind::Var(_) | ExprKind::ArrayAccess(..) | ExprKind::Member(..) | ExprKind::Index(..) | ExprKind::FuncRef(_) | ExprKind::This) {
@@ -371,6 +387,234 @@ fn record(s: &Stmt, types: &HashMap<&str, (&str, bool)>, uses: &mut HashMap<Stri
         }
         Stmt::CallMethod { call, .. } => reads(call, uses),
     }
+}
+
+/// What Extract Local made.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Local {
+    /// The whole file after.
+    pub text: String,
+    /// The local's line (from 1) in `text`.
+    pub line: usize,
+    pub type_name: String,
+    /// The function it's in.
+    pub from: String,
+}
+
+/// Where an expression is in its statement.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Role {
+    /// A local's initial value.
+    Initial,
+    /// Made where the statement runs.
+    Plain,
+    /// An `elseif`'s condition: made only when the conditions above aren't.
+    ElseIf,
+    /// In a `debug` statement: made only in debug mode.
+    Debug,
+}
+
+/// The expressions statement `s` holds (of its own line: an `if`'s
+/// conditions, not its branches), each with its role.
+pub(crate) fn roots(s: &Stmt) -> Vec<(&Expr, Role)> {
+    match s {
+        Stmt::Local { initializer: Some(e), .. } => vec![(e, Role::Initial)],
+        Stmt::Set { index, value, .. } => index.iter().chain([value]).map(|e| (e, Role::Plain)).collect(),
+        Stmt::Call { args, .. } => args.iter().map(|e| (e, Role::Plain)).collect(),
+        Stmt::If { branches, .. } | Stmt::StaticIf { branches, .. } => branches.iter().enumerate().map(|(i, (c, _))| (c, if i == 0 { Role::Plain } else { Role::ElseIf })).collect(),
+        Stmt::ExitWhen { cond, .. } => vec![(cond, Role::Plain)],
+        Stmt::Return { value: Some(e), .. } => vec![(e, Role::Plain)],
+        Stmt::Debug { stmt, .. } => roots(stmt).into_iter().map(|(e, _)| (e, Role::Debug)).collect(),
+        Stmt::SetMember { target, index, value, .. } => [target].into_iter().chain(index).chain([value]).map(|e| (e, Role::Plain)).collect(),
+        Stmt::CallMethod { call, .. } => vec![(call, Role::Plain)],
+        _ => Vec::new(),
+    }
+}
+
+/// The node of `e` spanning `want` exactly, and whether it's on an
+/// `and`/`or`'s right side (made only when the left lets it).
+fn node_at(e: &Expr, want: parser_rs::Span, right: bool) -> Option<(&Expr, bool)> {
+    if e.span == want {
+        return Some((e, right));
+    }
+    let inside = |s: parser_rs::Span| (s.start_line, s.start_col) <= (want.start_line, want.start_col) && (want.end_line, want.end_col) <= (s.end_line, s.end_col);
+    if !inside(e.span) {
+        return None;
+    }
+    let short = matches!(e.kind, ExprKind::Binary(_, crate::ast::BinOp::And | crate::ast::BinOp::Or, _));
+    e.children().into_iter().enumerate().find_map(|(i, c)| node_at(c, want, right || (short && i == 1)))
+}
+
+/// Whether `e` calls, or reads an array or a member: what may fail or
+/// cost when made where it wasn't.
+fn calls_or_indexes(e: &Expr) -> bool {
+    let mut found = false;
+    crate::walk::exprs(e, false, &mut |x, _| {
+        if matches!(x.kind, ExprKind::Call(..) | ExprKind::MethodCall(..) | ExprKind::ArrayAccess(..) | ExprKind::Member(..) | ExprKind::Index(..)) {
+            found = true;
+        }
+        !found
+    });
+    found
+}
+
+/// The calls of `root` made before `e` (starting before it, `e` not in them).
+pub(crate) fn called_before(root: &Expr, e: &Expr) -> bool {
+    let at = (e.span.start_line, e.span.start_col);
+    let mut found = false;
+    crate::walk::exprs(root, false, &mut |x, _| {
+        let holds = (x.span.start_line, x.span.start_col) <= at && (e.span.end_line, e.span.end_col) <= (x.span.end_line, x.span.end_col);
+        if matches!(x.kind, ExprKind::Call(..) | ExprKind::MethodCall(..)) && !holds && (x.span.start_line, x.span.start_col) < at {
+            found = true;
+        }
+        !found
+    });
+    found
+}
+
+/// `e`'s type, when it's known: a literal's, a name's (`scope`: the
+/// function's locals and parameters; then what's declared: `seen`, the
+/// file's, the game's), a call's, an operator's.
+pub(crate) fn type_of(e: &Expr, scope: &HashMap<&str, (&str, bool)>, seen: &[&crate::names::Declarations]) -> Option<String> {
+    use crate::ast::{BinOp, UnaryOp};
+    let global = |n: &str| seen.iter().find_map(|d| d.globals.get(n).map(|g| g.type_name.clone())).or_else(|| crate::fix::game_type(n));
+    match &e.kind {
+        ExprKind::IntLiteral(_) => Some("integer".into()),
+        ExprKind::RealLiteral(_) => Some("real".into()),
+        ExprKind::StringLiteral(_) => Some("string".into()),
+        ExprKind::BoolLiteral(_) => Some("boolean".into()),
+        ExprKind::FuncRef(_) => Some("code".into()),
+        ExprKind::Var(v) => scope.get(v.as_str()).filter(|(_, a)| !a).map(|(t, _)| t.to_string()).or_else(|| global(v)),
+        ExprKind::ArrayAccess(v, _) => scope.get(v.as_str()).map(|(t, _)| t.to_string()).or_else(|| global(v)),
+        ExprKind::Call(n, _) => match seen.iter().find_map(|d| d.functions.get(n)) {
+            Some(sig) => Some(sig.returns.clone().unwrap_or_else(|| "nothing".into())),
+            None => crate::fix::game_return(n),
+        },
+        ExprKind::Unary(UnaryOp::Not, _) => Some("boolean".into()),
+        ExprKind::Unary(_, x) => type_of(x, scope, seen),
+        ExprKind::Binary(_, BinOp::And | BinOp::Or | BinOp::Eq | BinOp::NotEq | BinOp::Gt | BinOp::Lt | BinOp::GtEq | BinOp::LtEq, _) => Some("boolean".into()),
+        ExprKind::Binary(_, BinOp::Mod, _) => Some("integer".into()),
+        ExprKind::Binary(a, op, b) => {
+            let (ta, tb) = (type_of(a, scope, seen)?, type_of(b, scope, seen)?);
+            match (ta.as_str(), tb.as_str()) {
+                ("integer", "integer") => Some("integer".into()),
+                ("real", "integer" | "real") | ("integer", "real") => Some("real".into()),
+                ("string", "string") if *op == BinOp::Add => Some("string".into()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether the game declares function `n` (a native, common.j's or Blizzard.j's).
+pub(crate) fn known_game_function(n: &str) -> bool {
+    crate::declarations::current().by_name.get(n).is_some_and(|d| d.declaration.split_whitespace().any(|w| w == "native" || w == "function"))
+}
+
+/// The expression `from` to `to` (lines and columns from 1, `to` just
+/// after it) of `src` made the local `name`, or why not; `seen`: what the
+/// file sees declared (the project's, for the local's type and a name
+/// that's taken).
+pub fn extract_local(src: &str, dialect: Dialect, from: (usize, usize), to: (usize, usize), name: &str, seen: &crate::names::Declarations) -> Result<Local, String> {
+    let program = crate::parse_with(src, dialect).map_err(|e| format!("the file doesn't parse ({}:{}): {}", e.line, e.col, e.message))?;
+    if !is_name(name, dialect) {
+        return Err(format!("'{name}' isn't a name"));
+    }
+    let own = crate::names::Declarations::of(&program);
+    let decls = [seen, &own];
+    let lines: Vec<&str> = parser_rs::lines::split_inclusive(src).collect();
+    let chars = |l: usize| -> Vec<char> { lines.get(l.wrapping_sub(1)).map(|x| x.trim_end_matches(['\r', '\n']).chars().collect()).unwrap_or_default() };
+    // The selection, its spaces at either end left out.
+    let (mut a, mut b) = (from, to);
+    while a < b && chars(a.0).get(a.1 - 1).is_none_or(|c| c.is_whitespace()) {
+        a = if a.1 > chars(a.0).len() { (a.0 + 1, 1) } else { (a.0, a.1 + 1) };
+    }
+    while a < b && (b.1 == 1 || chars(b.0).get(b.1 - 2).is_none_or(|c| c.is_whitespace())) {
+        b = if b.1 == 1 { (b.0 - 1, chars(b.0 - 1).len() + 1) } else { (b.0, b.1 - 1) };
+    }
+    if a >= b {
+        return Err("no expression selected".into());
+    }
+    let lexed = parser_rs::tokenize_lossy(src, dialect.spec());
+    let endfunctions: Vec<usize> = lexed.tokens.iter().filter(|t| matches!(t.kind, TokenKind::Keyword(Kw::EndFunction))).map(|t| t.line).collect();
+    let end_of = |line: usize| endfunctions.iter().copied().find(|&e| e > line);
+    let (f, _, _) = function_at(&program.items, a.0, &end_of).ok_or("not in a function (a method's code isn't extracted)")?;
+    // The statement and the expression.
+    let want = parser_rs::Span::new(a.0, a.1, b.0, b.1);
+    let parens = parser_rs::Span::new(a.0, a.1.saturating_sub(1), b.0, b.1 + 1);
+    let mut found = None;
+    for s in &f.body {
+        visit(s, &mut |s, _| {
+            if found.is_some() {
+                return;
+            }
+            for (root, role) in roots(s) {
+                if let Some((e, right)) = node_at(root, want, false).or_else(|| node_at(root, parens, false).filter(|(e, _)| crate::walk::text(src, e.span).starts_with('('))) {
+                    found = Some((s.clone(), root.clone(), e.clone(), right, role));
+                    return;
+                }
+            }
+        }, false);
+    }
+    let (stmt, root, e, right, role) = found.ok_or("select a whole expression of a statement")?;
+    match role {
+        Role::ElseIf => return Err("not extracted: an elseif's condition is made only when the conditions above aren't".into()),
+        Role::Debug => return Err("not extracted: a debug statement's value is made only in debug mode".into()),
+        _ => {}
+    }
+    if right && calls_or_indexes(&e) {
+        return Err("not extracted: on the right of and/or it's made only when the left lets it".into());
+    }
+    if called_before(&root, &e) && reads_anything(&e) {
+        return Err("not extracted: a call before it in the statement may change it".into());
+    }
+    // The function's locals and parameters.
+    let mut scope: HashMap<&str, (&str, bool)> = HashMap::new();
+    for p in &f.sig.params {
+        scope.insert(&p.name, (&p.type_name, false));
+    }
+    let mut last_local = None;
+    for s in &f.body {
+        if let Stmt::Local { type_name, is_array, name, line, .. } = s {
+            scope.insert(name, (type_name, *is_array));
+            last_local = Some(*line);
+        }
+    }
+    if scope.keys().any(|n| n.eq_ignore_ascii_case(name)) || decls.iter().any(|d| d.globals.contains_key(name) || d.functions.contains_key(name)) || crate::fix::game_types().contains_key(name) || known_game_function(name) {
+        return Err(format!("'{name}' is taken"));
+    }
+    let ty = type_of(&e, &scope, &decls).ok_or("not extracted: its type isn't known")?;
+    if ty == "nothing" {
+        return Err("not extracted: it calls a function that returns nothing".into());
+    }
+    let nl = if src.contains("\r\n") { "\r\n" } else { "\n" };
+    let indent = |n: usize| -> String { lines[n - 1].chars().take_while(|c| matches!(c, ' ' | '\t')).collect() };
+    let text = crate::walk::text(src, e.span);
+    let mut edits: Vec<(parser_rs::Span, String)> = vec![(e.span, name.to_string())];
+    let line_start = |n: usize| parser_rs::Span::new(n, 1, n, 1);
+    let at = match (role, &stmt) {
+        (Role::Initial, Stmt::Local { line, .. }) => {
+            edits.push((line_start(*line), format!("{}local {ty} {name} = {text}{nl}", indent(*line))));
+            *line
+        }
+        _ => {
+            let (after, ind) = match last_local {
+                Some(l) => (l + 1, indent(l)),
+                None => (f.sig.line + 1, format!("{}    ", indent(f.sig.line))),
+            };
+            if reads_anything(&e) {
+                edits.push((line_start(after), format!("{ind}local {ty} {name}{nl}")));
+                edits.push((line_start(stmt.line()), format!("{}set {name} = {text}{nl}", indent(stmt.line()))));
+            } else {
+                edits.push((line_start(after), format!("{ind}local {ty} {name} = {text}{nl}")));
+            }
+            after
+        }
+    };
+    let out = crate::inline_at::splice(src, edits);
+    crate::parse_with(&out, dialect).map_err(|e| format!("not extracted: the file wouldn't parse after ({}:{}): {}", e.line, e.col, e.message))?;
+    Ok(Local { text: out, line: at, type_name: ty, from: f.sig.name.clone() })
 }
 
 #[cfg(test)]

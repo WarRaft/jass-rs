@@ -12,6 +12,7 @@ pub mod doc;
 pub mod effect;
 pub mod execute;
 pub mod extract;
+pub mod inline_at;
 pub mod fix;
 pub mod format;
 pub mod inline;
