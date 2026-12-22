@@ -359,78 +359,146 @@ pub fn remove(src: &str, dialect: Dialect, globals: &std::collections::HashSet<S
     (out, ng, nf)
 }
 
-/// Where a symbol of `src`'s top is (`code_move`): a function, from its
-/// comment lines right above it to `endfunction`; a global, its line.
+/// Where a declaration of `src`'s top is (`code_move`, the editor's Move
+/// to File): a block (a function, native, struct, interface, module,
+/// library or scope, type, function interface), from its comment lines
+/// right above it to its last line; a global, its line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Extent {
+    /// Its name.
+    pub name: String,
     /// Lines from 1, both in.
     pub first: usize,
     pub last: usize,
-    pub function: bool,
+    /// A block (put at a file's end), else a global (put into a globals block).
+    pub block: bool,
 }
 
-/// [`Extent`] of `name` at `src`'s top (not in a library or scope: moved
-/// out, what sees it would change), alone on its lines; or why not.
-pub fn top_extent(src: &str, dialect: Dialect, name: &str) -> Result<Extent, String> {
+/// Every declaration of `src`'s top that moves ([`Extent`]), in order: or
+/// why `src` can't say (it doesn't parse). One sharing a line with other
+/// code is left out (`top_extent` says so).
+pub fn tops(src: &str, dialect: Dialect) -> Result<Vec<Result<Extent, String>>, String> {
     use crate::ast::TopLevel;
     let program = crate::parse_with(src, dialect).map_err(|e| format!("the file doesn't parse ({}:{}): {}", e.line, e.col, e.message))?;
     let lexed = tokenize_lossy(src, dialect.spec());
     let toks: Vec<&Token> = lexed.tokens.iter().filter(|t| !matches!(t.kind, TokenKind::Eof)).collect();
     let lines: Vec<&str> = parser_rs::lines::lines(src).collect();
+    // A block's lines, its comments above it with it, when no other code shares them.
+    let block = |name: &str, first: usize, last: usize| -> Result<Extent, String> {
+        let at = toks.partition_point(|t| t.line < first);
+        let before_on_first = toks[..at].last().is_some_and(|t| t.line == first);
+        // A block of lines ends with its end keyword: anything after it on that line is other code.
+        let end = toks.partition_point(|t| t.line <= last);
+        let after_on_last = last > first
+            && !end.checked_sub(1).and_then(|i| toks.get(i)).is_some_and(|t| matches!(t.kind, TokenKind::Keyword(Kw::EndFunction | Kw::EndStruct | Kw::EndInterface | Kw::EndModule | Kw::EndLibrary | Kw::EndScope)));
+        if before_on_first || after_on_last {
+            return Err(format!("'{name}' shares a line with other code"));
+        }
+        let mut top = first;
+        while top > 1 && lines.get(top - 2).is_some_and(|l| l.trim_start().starts_with("//") && !l.trim_start().starts_with("//!")) {
+            top -= 1;
+        }
+        Ok(Extent { name: name.to_string(), first: top, last, block: true })
+    };
+    let end_of_function = |first: usize| toks[toks.partition_point(|t| t.line < first)..].iter().find(|t| matches!(t.kind, TokenKind::Keyword(Kw::EndFunction))).map(|t| t.line);
+    let mut out = Vec::new();
     for item in &program.items {
         match item {
-            TopLevel::Function(f) if f.sig.name == name => {
-                let first = f.sig.line;
-                let at = toks.partition_point(|t| t.line < first);
-                let end = toks[at..].iter().find(|t| matches!(t.kind, TokenKind::Keyword(Kw::EndFunction))).map(|t| t.line).ok_or("no endfunction")?;
-                let before_on_first = toks[..at].last().is_some_and(|t| t.line == first);
-                let after_on_last = toks.get(toks.partition_point(|t| t.line <= end)).is_some_and(|t| t.line == end);
-                if before_on_first || after_on_last {
-                    return Err(format!("'{name}' shares a line with other code"));
-                }
-                // Its comment lines right above it go with it.
-                let mut top = first;
-                while top > 1 && lines.get(top - 2).is_some_and(|l| l.trim_start().starts_with("//")) {
-                    top -= 1;
-                }
-                return Ok(Extent { first: top, last: end, function: true });
-            }
+            TopLevel::Function(f) => match end_of_function(f.sig.line) {
+                Some(end) => out.push(block(&f.sig.name, f.sig.line, end)),
+                None => out.push(Err(format!("'{}' has no endfunction", f.sig.name))),
+            },
+            TopLevel::Native(f) | TopLevel::FunctionInterface(f) => out.push(block(&f.name, f.line, f.line)),
+            TopLevel::Struct(st) => out.push(block(&st.name, st.line, st.end_line)),
+            TopLevel::Interface(t) | TopLevel::Module(t) => out.push(block(&t.name, t.line, t.end_line)),
+            TopLevel::Library(l) => out.push(block(&l.name, l.line, l.end_line)),
+            TopLevel::TypeDef { name, line, .. } => out.push(block(name, *line, *line)),
             TopLevel::Globals(gs) => {
-                if let Some(g) = gs.iter().find(|g| g.name == name) {
-                    if gs.iter().filter(|x| x.line == g.line).count() > 1 {
-                        return Err(format!("'{name}' shares its line with another global"));
-                    }
-                    return Ok(Extent { first: g.line, last: g.line, function: false });
+                for g in gs {
+                    out.push(if gs.iter().filter(|x| x.line == g.line).count() > 1 {
+                        Err(format!("'{}' shares its line with another global", g.name))
+                    } else {
+                        Ok(Extent { name: g.name.clone(), first: g.line, last: g.line, block: false })
+                    });
                 }
             }
-            TopLevel::Global(g) if g.name == name => {
-                return Ok(Extent { first: g.line, last: g.line, function: false });
-            }
+            TopLevel::Global(g) => out.push(Ok(Extent { name: g.name.clone(), first: g.line, last: g.line, block: false })),
             _ => {}
         }
     }
-    let mut libs = Vec::new();
-    fn find<'a>(items: &'a [TopLevel], name: &str, out: &mut Vec<&'a str>) {
+    Ok(out)
+}
+
+/// The name an error of [`tops`] is about.
+fn named(e: &str) -> Option<&str> {
+    e.strip_prefix('\'')?.split('\'').next()
+}
+
+/// [`Extent`] of `name` at `src`'s top (not in a library or scope: moved
+/// out, what sees it would change), alone on its lines; or why not.
+pub fn top_extent(src: &str, dialect: Dialect, name: &str) -> Result<Extent, String> {
+    for t in tops(src, dialect)? {
+        match t {
+            Ok(e) if e.name == name => return Ok(e),
+            Err(e) if named(&e) == Some(name) => return Err(e),
+            _ => {}
+        }
+    }
+    match library_of(src, dialect, name) {
+        Some(l) => Err(format!("'{name}' is in {l}: moved out of it, what sees it would change (its private and public names, its requires)")),
+        None => Err(format!("nothing named '{name}' is declared at the file's top")),
+    }
+}
+
+/// The declaration of `src`'s top whose lines hold `line` (from 1): what
+/// the editor moves from where the cursor is; or why nothing moves there.
+pub fn top_at(src: &str, dialect: Dialect, line: usize) -> Result<Extent, String> {
+    let all = tops(src, dialect)?;
+    // A library or scope holding the line: its own name's line moves it,
+    // a line inside it says why what's in it doesn't.
+    for t in &all {
+        if let Ok(e) = t
+            && (e.first..=e.last).contains(&line)
+        {
+            let lib = crate::parse_with(src, dialect).ok().and_then(|p| {
+                p.items.iter().find_map(|i| match i {
+                    crate::ast::TopLevel::Library(l) if l.name == e.name && l.line < line && line < l.end_line => Some(l.name.clone()),
+                    _ => None,
+                })
+            });
+            return match lib {
+                Some(l) => Err(format!("in {l}: what's in a library or scope stays (moved out, what sees it would change); its first line moves it whole")),
+                None => Ok(e.clone()),
+            };
+        }
+    }
+    Err("nothing to move here: a function, global, struct, library ... of the file's top".into())
+}
+
+/// The library (scope) whose items declare `name`, at any depth.
+fn library_of(src: &str, dialect: Dialect, name: &str) -> Option<String> {
+    use crate::ast::TopLevel;
+    fn find(items: &[TopLevel], name: &str) -> Option<String> {
         for i in items {
             if let TopLevel::Library(l) = i {
                 let here = l.items.iter().any(|x| match x {
                     TopLevel::Function(f) => f.sig.name == name,
                     TopLevel::Globals(gs) => gs.iter().any(|g| g.name == name),
                     TopLevel::Global(g) => g.name == name,
+                    TopLevel::Struct(s) => s.name == name,
                     _ => false,
                 });
                 if here {
-                    out.push(&l.name);
+                    return Some(l.name.clone());
                 }
-                find(&l.items, name, out);
+                if let Some(n) = find(&l.items, name) {
+                    return Some(n);
+                }
             }
         }
+        None
     }
-    find(&program.items, name, &mut libs);
-    match libs.first() {
-        Some(l) => Err(format!("'{name}' is in {l}: moved out of it, what sees it would change (its private and public names, its requires)")),
-        None => Err(format!("no function or global '{name}' at the file's top")),
-    }
+    find(&crate::parse_with(src, dialect).ok()?.items, name)
 }
 
 /// A fix that can be made alone at some lines (the editor's light bulb):

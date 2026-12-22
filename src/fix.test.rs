@@ -486,3 +486,27 @@ fn comments_compared_by_their_words() {
     assert_eq!(a, vec!["// a b"]);
     assert_eq!(b, vec!["/* x */", "// a b"]);
 }
+
+#[test]
+fn what_moves_from_a_files_top() {
+    let src = "globals\n    integer A = 1\n    integer B\nendglobals\n// Makes it.\nfunction F takes nothing returns nothing\nendfunction\nstruct S\n    integer x\nendstruct\nlibrary L requires M\n    function G takes nothing returns nothing\n    endfunction\nendlibrary\nnative N takes nothing returns nothing\ntype T extends handle\nfunction H takes nothing returns nothing\nendfunction call H()\n";
+    let d = Dialect::VJass;
+    assert_eq!(top_extent(src, d, "A").unwrap(), Extent { name: "A".into(), first: 2, last: 2, block: false });
+    assert_eq!(top_extent(src, d, "F").unwrap(), Extent { name: "F".into(), first: 5, last: 7, block: true });
+    assert_eq!((top_extent(src, d, "S").unwrap().first, top_extent(src, d, "S").unwrap().last), (8, 10));
+    assert_eq!((top_extent(src, d, "L").unwrap().first, top_extent(src, d, "L").unwrap().last), (11, 14));
+    assert_eq!(top_extent(src, d, "N").unwrap().last, 15);
+    assert_eq!(top_extent(src, d, "T").unwrap().last, 16);
+    assert_eq!(top_extent(src, d, "B").unwrap().first, 3);
+    assert!(top_extent(src, d, "G").unwrap_err().contains("is in L"));
+    assert!(top_extent(src, d, "H").unwrap_err().contains("shares a line"), "{:?}", top_extent(src, d, "H"));
+    assert!(top_extent(src, d, "Z").unwrap_err().starts_with("nothing named"));
+    // By the cursor's line.
+    assert_eq!(top_at(src, d, 6).unwrap().name, "F");
+    assert_eq!(top_at(src, d, 5).unwrap().name, "F");
+    assert_eq!(top_at(src, d, 9).unwrap().name, "S");
+    assert_eq!(top_at(src, d, 11).unwrap().name, "L");
+    assert!(top_at(src, d, 12).unwrap_err().starts_with("in L:"));
+    assert_eq!(top_at(src, d, 14).unwrap().name, "L");
+    assert!(top_at(src, d, 1).is_err());
+}
