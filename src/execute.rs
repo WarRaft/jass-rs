@@ -30,7 +30,8 @@ pub struct Call {
     /// When it isn't told but its local is only ever set to told values:
     /// those, one of which it calls.
     pub either: Vec<String>,
-    /// When it's a global, not a constant one (no local of the name): the
+    /// When it's a global, not a constant one (no local of the name), or a
+    /// field (`spell.onEnd`: `.onEnd`), or an element of either: the
     /// project says what it holds ([`assignments`] of every file), so
     /// `dynamic-execute-func` is the project's to say.
     pub global: Option<String>,
@@ -57,6 +58,7 @@ pub fn calls(program: &Program) -> Vec<Call> {
         }
     });
     let named = Named::of(&program.items);
+    let fields = fields(program);
     let mut out = Vec::new();
     each_function(&program.items, &mut |params, body| {
         let mut f = Locals::of(body);
@@ -69,10 +71,8 @@ pub fn calls(program: &Program) -> Vec<Call> {
             let v = value(&args[0], &constants, &f, 0);
             let told = v.is_some();
             let either = if told { Vec::new() } else { either(&args[0], &constants, &f) };
-            let global = match &args[0].kind {
-                ExprKind::Var(n) if !told && either.is_empty() && !f.declared.contains(n.as_str()) && !constants.contains_key(n.as_str()) => Some(n.clone()),
-                _ => None,
-            };
+            // A field named alone in its struct's own code is a field.
+            let global = holder(&args[0]).map(|n| if fields.contains(n.as_str()) && !f.declared.contains(n.as_str()) { format!(".{n}") } else { n }).filter(|n| !told && either.is_empty() && !f.declared.contains(n.as_str()) && !constants.contains_key(n.as_str()));
             let ends = if told || !either.is_empty() { Default::default() } else { (end(&args[0], true, &constants, &f), end(&args[0], false, &constants, &f)) };
             out.push(Call { ends, either, global, name: v.as_ref().map(|v| v.text.clone()), literal: v.and_then(|v| v.literal), arg: args[0].span, line });
         });
@@ -86,9 +86,22 @@ pub fn lowered(program: &Program) -> Vec<String> {
     Named::of(&program.items).methods.into_iter().map(|(s, m)| format!("s__{s}_{m}")).collect()
 }
 
-/// Every value `program` gives a global that isn't an array (its
-/// initializer, each `set` where no local hides it): the global, and the
-/// value when it's told as the map is built (`None`: only as the game runs).
+/// What keeps the value `e` reads: a global (its name) or a field (`.` and
+/// its name, any struct's), an element's its array's.
+fn holder(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Var(n) => Some(n.clone()),
+        ExprKind::Member(_, n) => Some(format!(".{n}")),
+        ExprKind::ArrayAccess(n, _) => Some(n.clone()),
+        ExprKind::Index(a, _) => holder(a),
+        _ => None,
+    }
+}
+
+/// Every value `program` gives a global or a field (its initializer, each
+/// `set` where no local hides it; an array's elements all the array's):
+/// the global (a field as `.name`, any struct's), and the value when it's
+/// told as the map is built (`None`: only as the game runs; `null` is `""`).
 pub fn assignments(program: &Program) -> Vec<(String, Option<String>)> {
     let mut constants: HashMap<&str, &Expr> = HashMap::new();
     let mut out = Vec::new();
@@ -100,18 +113,26 @@ pub fn assignments(program: &Program) -> Vec<(String, Option<String>)> {
     });
     each_global(&program.items, &mut |g| {
         if !g.is_constant && !g.is_array && g.type_name == "string" && let Some(e) = &g.initializer {
-            out.push((g.name.clone(), value(e, &constants, &empty, 0).map(|v| v.text)));
+            out.push((g.name.clone(), text(e, &constants, &empty)));
         }
     });
+    each_field(&program.items, &mut |g| {
+        if g.type_name == "string" && let Some(e) = &g.initializer {
+            out.push((format!(".{}", g.name), text(e, &constants, &empty)));
+        }
+    });
+    let fields = fields(program);
     let named = Named::of(&program.items);
     each_function(&program.items, &mut |params, body| {
         let mut f = Locals::of(body);
         f.declared.extend(params.iter().map(|p| p.name.as_str()));
         f.named = &named;
-        fn sets<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a str, &'a Expr)>) {
+        // `+=` makes a value no one wrote.
+        fn sets<'a>(stmts: &'a [Stmt], out: &mut Vec<(String, Option<&'a Expr>)>) {
             for s in stmts {
                 match s {
-                    Stmt::Set { name, index: None, value, .. } => out.push((name, value)),
+                    Stmt::Set { name, op, value, .. } => out.push((name.clone(), op.is_none().then_some(value))),
+                    Stmt::SetMember { target, op, value, .. } => out.extend(holder(target).map(|h| (h, op.is_none().then_some(value)))),
                     Stmt::If { branches, else_branch, .. } | Stmt::StaticIf { branches, else_branch, .. } => {
                         branches.iter().for_each(|(_, b)| sets(b, out));
                         else_branch.iter().for_each(|b| sets(b, out));
@@ -124,8 +145,13 @@ pub fn assignments(program: &Program) -> Vec<(String, Option<String>)> {
         }
         let mut found = Vec::new();
         sets(body, &mut found);
-        for (n, v) in found.into_iter().filter(|(n, _)| !f.declared.contains(n)) {
-            out.push((n.to_string(), value(v, &constants, &f, 0).map(|v| v.text)));
+        for (n, v) in found.into_iter().filter(|(n, _)| !f.declared.contains(n.as_str())) {
+            let v = v.and_then(|v| text(v, &constants, &f));
+            // A field named alone in its struct's own code, too.
+            if !n.starts_with('.') && fields.contains(n.as_str()) {
+                out.push((format!(".{n}"), v.clone()));
+            }
+            out.push((n, v));
         }
     });
     out
@@ -274,6 +300,14 @@ fn end(e: &Expr, first: bool, constants: &HashMap<&str, &Expr>, locals: &Locals)
     }
 }
 
+/// [`value`]'s text, `null` as `""`: neither calls anything.
+fn text(e: &Expr, constants: &HashMap<&str, &Expr>, locals: &Locals) -> Option<String> {
+    match e.kind {
+        ExprKind::Null => Some(String::new()),
+        _ => value(e, constants, locals, 0).map(|v| v.text),
+    }
+}
+
 /// `e`'s string value, if it's told as the map is built.
 fn value(e: &Expr, constants: &HashMap<&str, &Expr>, locals: &Locals, depth: usize) -> Option<Value> {
     if depth > 16 {
@@ -321,6 +355,39 @@ fn each_global<'a>(items: &'a [TopLevel], f: &mut impl FnMut(&'a crate::ast::Glo
             TopLevel::Library(l) => each_global(&l.items, f),
             TopLevel::StaticIf { .. } => each_global_refs(item.static_if_items(), f),
             _ => {}
+        }
+    }
+}
+
+/// The names of the structs' and modules' fields.
+fn fields(program: &Program) -> std::collections::HashSet<&str> {
+    let mut out = std::collections::HashSet::new();
+    each_field(&program.items, &mut |g| {
+        out.insert(g.name.as_str());
+    });
+    out
+}
+
+/// Each field of the structs and modules.
+fn each_field<'a>(items: &'a [TopLevel], f: &mut impl FnMut(&'a crate::ast::GlobalDecl)) {
+    for item in items {
+        let members = match item {
+            TopLevel::Struct(s) => &s.members,
+            TopLevel::Module(t) => &t.members,
+            TopLevel::Library(l) => {
+                each_field(&l.items, f);
+                continue;
+            }
+            TopLevel::StaticIf { .. } => {
+                item.static_if_items().for_each(|i| each_field(std::slice::from_ref(i), f));
+                continue;
+            }
+            _ => continue,
+        };
+        for m in crate::ast::all_members(members) {
+            if let StructMember::Field(g) = m {
+                f(g);
+            }
         }
     }
 }

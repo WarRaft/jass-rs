@@ -605,7 +605,9 @@ that takes arguments), and types:
 - `array-bounds` (vJASS): an index written as a number outside the size
   the array is declared with, a number too (globals, a struct's fields
   as `f[i]` and `this.f[i]`); an index and a size of constants and
-  `+ - * /` are worked out (`int_of`), a loop's variable isn't.
+  `+ - * /` are worked out (`int_of`), a counting loop's variable on its
+  last round too (`last_round`: `exitwhen i > 31`, `>=` or `==`, one way
+  out, `i + 1` once; not under an `if`).
 - `memhack`: a function taking `code` and returning `integer` or the
   other way (the return bug), a local named as a global of another type
   (or its `l__` name).

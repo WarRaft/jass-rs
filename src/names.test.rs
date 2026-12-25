@@ -839,3 +839,23 @@ endfunction
         ]
     );
 }
+
+/// A counting loop's last round goes past the array; what's under a
+/// condition, a loop with another way out, one that stops in time: nothing.
+#[test]
+fn an_index_of_a_loops_variable() {
+    let common = env();
+    let of = |size: usize, body: &str| {
+        let src = format!("globals\n    integer array A[{size}]\nendglobals\nfunction F takes nothing returns nothing\n    local integer i = 0\n    loop\n{body}    endloop\nendfunction\n");
+        found(&src, &[&common]).into_iter().filter(|(_, r, _)| *r == rule::ARRAY_BOUNDS).map(|(l, _, m)| (l, m)).collect::<Vec<_>>()
+    };
+    let last = "'A' has 31 elements, 0 to 30: there's no 31 (the loop's last round: i = 31)".to_string();
+    assert_eq!(of(31, "        exitwhen i > 31\n        set A[i] = 1\n        set i = i + 1\n"), [(8, last.clone())]);
+    assert_eq!(of(31, "        set A[i] = 1\n        set i = i + 1\n        exitwhen i > 31\n"), [(7, last.clone())]);
+    assert_eq!(of(31, "        set i = i + 1\n        exitwhen i > 31\n        set A[i] = 1\n"), [(9, last)]);
+    assert_eq!(of(32, "        exitwhen i > 31\n        set A[i] = 1\n        set i = i + 1\n"), []);
+    assert_eq!(of(31, "        exitwhen i == 31\n        set A[i] = 1\n        set i = i + 1\n"), []);
+    assert_eq!(of(31, "        exitwhen i > 31\n        if i < 31 then\n            set A[i] = 1\n        endif\n        set i = i + 1\n"), []);
+    assert_eq!(of(31, "        exitwhen i > 31\n        exitwhen A[0] == 1\n        set A[i] = 1\n        set i = i + 1\n"), []);
+    assert_eq!(of(31, "        exitwhen i > 31\n        set A[i] = 1\n        set i = i + 2\n"), []);
+}

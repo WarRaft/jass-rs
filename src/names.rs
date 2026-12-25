@@ -107,6 +107,69 @@ pub fn int_of(e: &Expr, constant: &dyn Fn(&str) -> Option<i64>) -> Option<i64> {
     go(e, constant, 0)
 }
 
+/// A counting loop's variable: its value on the last round that goes past
+/// its `exitwhen`, and where in its body that and its step are.
+struct LastRound {
+    name: String,
+    value: i64,
+    exit: usize,
+    step: usize,
+}
+
+impl LastRound {
+    /// Has the variable its last value at the body's statement `k`?
+    fn at(&self, k: usize) -> bool {
+        if self.exit < self.step { k > self.exit && k < self.step } else { k < self.step || k > self.exit }
+    }
+}
+
+/// `loop exitwhen i > 31 ... set i = i + 1 endloop` (the `exitwhen` before
+/// or after; `>=`, `==` too): one way out, one step of one. Else nothing's
+/// said of it.
+fn last_round(body: &[Stmt], constant: &dyn Fn(&str) -> Option<i64>) -> Option<LastRound> {
+    fn count(stmts: &[Stmt], name: &str, exits: &mut usize, sets: &mut usize, nested: bool) {
+        for s in stmts {
+            match s {
+                Stmt::ExitWhen { .. } if !nested => *exits += 1,
+                Stmt::Return { .. } => *exits += 1,
+                Stmt::Set { name: n, .. } if n == name => *sets += 1,
+                Stmt::Loop { body, .. } => count(body, name, exits, sets, true),
+                Stmt::If { branches, else_branch, .. } | Stmt::StaticIf { branches, else_branch, .. } => {
+                    branches.iter().for_each(|(_, b)| count(b, name, exits, sets, nested));
+                    else_branch.iter().for_each(|b| count(b, name, exits, sets, nested));
+                }
+                Stmt::Debug { stmt, .. } => count(std::slice::from_ref(stmt), name, exits, sets, nested),
+                _ => {}
+            }
+        }
+    }
+    let (exit, cond) = body.iter().enumerate().find_map(|(k, s)| match s {
+        Stmt::ExitWhen { cond, .. } => Some((k, cond)),
+        _ => None,
+    })?;
+    let ExprKind::Binary(a, op, b) = &cond.kind else { return None };
+    let ExprKind::Var(name) = &a.kind else { return None };
+    let end = int_of(b, constant)?;
+    let value = match op {
+        BinOp::Gt => end,
+        BinOp::GtEq | BinOp::Eq => end.checked_sub(1)?,
+        _ => return None,
+    };
+    let (mut exits, mut sets) = (0, 0);
+    count(body, name, &mut exits, &mut sets, false);
+    if (exits, sets) != (1, 1) {
+        return None;
+    }
+    let one = |e: &Expr| matches!(e.kind, ExprKind::IntLiteral(1));
+    let itself = |e: &Expr| matches!(&e.kind, ExprKind::Var(n) if n == name);
+    let step = body.iter().position(|s| match s {
+        Stmt::Set { name: n, index: None, op: None, value, .. } if n == name => matches!(&value.kind, ExprKind::Binary(a, BinOp::Add, b) if itself(a) && one(b) || one(a) && itself(b)),
+        Stmt::Set { name: n, index: None, op: Some(BinOp::Add), value, .. } => n == name && one(value),
+        _ => false,
+    })?;
+    Some(LastRound { name: name.clone(), value, exit, step })
+}
+
 /// What a program (or several) declares at the top level.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Declarations {
@@ -947,6 +1010,8 @@ struct Checker<'a> {
     members: HashSet<String>,
     /// Its sized arrays' elements ([`size_of`]).
     sizes: HashMap<String, i64>,
+    /// The counting loops' variables around, on their last rounds.
+    last: HashMap<String, i64>,
     /// vJASS: checking a struct's, module's or interface's members.
     in_type: bool,
     /// Strict JASS ([`check_strict`]).
@@ -966,7 +1031,7 @@ fn name_span(span: Span, name: &str) -> Span {
 
 impl<'a> Checker<'a> {
     fn new(scope: Scope<'a>, strict: bool) -> Self {
-        Checker { scope, out: Vec::new(), locals: HashMap::new(), returns: None, current: None, constant_fn: false, hidden_types: HashSet::new(), fields: HashMap::new(), members: HashSet::new(), sizes: HashMap::new(), in_type: false, strict, resolved: Vec::new(), unknown_calls: Vec::new() }
+        Checker { scope, out: Vec::new(), locals: HashMap::new(), returns: None, current: None, constant_fn: false, hidden_types: HashSet::new(), fields: HashMap::new(), members: HashSet::new(), sizes: HashMap::new(), last: HashMap::new(), in_type: false, strict, resolved: Vec::new(), unknown_calls: Vec::new() }
     }
 
     fn items(&mut self, items: &[TopLevel]) {
@@ -1256,7 +1321,22 @@ impl<'a> Checker<'a> {
     }
 
     fn bounds(&mut self, name: &str, index: &Expr, field: bool) {
-        let Some(i) = int_of(index, &|n| self.constant(n)) else { return };
+        // The loop's variables on their last rounds, those it's of.
+        let of = std::cell::RefCell::new(Vec::new());
+        let Some(i) = int_of(index, &|n| match self.last.get(n) {
+            Some(v) => {
+                let mut of = of.borrow_mut();
+                if !of.iter().any(|(m, _)| m == n) {
+                    of.push((n.to_string(), *v));
+                }
+                Some(*v)
+            }
+            None => self.constant(n),
+        }) else {
+            return;
+        };
+        let of = of.into_inner();
+        let when = if of.is_empty() { String::new() } else { format!(" (the loop's last round: {})", of.iter().map(|(n, v)| format!("{n} = {v}")).collect::<Vec<_>>().join(", ")) };
         let size = if !field && self.locals.contains_key(name) {
             None
         } else if field || self.fields.contains_key(name) {
@@ -1267,7 +1347,7 @@ impl<'a> Checker<'a> {
             self.scope.global(name).flatten().and_then(|g| g.size)
         };
         if let Some(n) = size.filter(|n| i < 0 || i >= *n) {
-            let d = Diagnostic::warning(rule::ARRAY_BOUNDS, format!("'{name}' has {n} elements, 0 to {}: there's no {i}", n - 1), index.span.start_line);
+            let d = Diagnostic::warning(rule::ARRAY_BOUNDS, format!("'{name}' has {n} elements, 0 to {}: there's no {i}{when}", n - 1), index.span.start_line);
             self.push(d, Some(index.span));
         }
     }
@@ -1442,6 +1522,8 @@ impl<'a> Checker<'a> {
                 self.call(name, args, *line, None);
             }
             Stmt::If { branches, else_branch, .. } => {
+                // What's under a condition may not run on the last round.
+                let last = std::mem::take(&mut self.last);
                 for (i, (cond, body)) in branches.iter().enumerate() {
                     self.condition(cond, if i == 0 { "if" } else { "elseif" });
                     self.stmts(body);
@@ -1449,8 +1531,22 @@ impl<'a> Checker<'a> {
                 if let Some(b) = else_branch {
                     self.stmts(b);
                 }
+                self.last = last;
             }
-            Stmt::Loop { body, .. } => self.stmts(body),
+            Stmt::Loop { body, .. } => {
+                let last = last_round(body, &|n| self.constant(n));
+                for (k, s) in body.iter().enumerate() {
+                    let here = last.as_ref().filter(|l| l.at(k));
+                    let before = here.map(|l| self.last.insert(l.name.clone(), l.value));
+                    self.stmt(s);
+                    if let (Some(l), Some(before)) = (here, before) {
+                        match before {
+                            Some(v) => self.last.insert(l.name.clone(), v),
+                            None => self.last.remove(&l.name),
+                        };
+                    }
+                }
+            }
             Stmt::ExitWhen { cond, .. } => self.condition(cond, "exitwhen"),
             Stmt::Return { value, line } => {
                 let ty = value.as_ref().map(|v| self.expr(v));

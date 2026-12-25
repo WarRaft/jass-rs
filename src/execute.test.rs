@@ -31,7 +31,7 @@ fn what_globals_are_given() {
     let p = crate::parse_with(src, crate::lexer::Dialect::VJass).unwrap();
     let a = assignments(&p);
     let s = |n: &str, v: Option<&str>| (n.to_string(), v.map(String::from));
-    assert_eq!(a, [s("On", Some("A")), s("On", Some("BC")), s("Off", None)]);
+    assert_eq!(a, [s("On", Some("A")), s("On", Some("BC")), s("Off", None), s("Many", None)]);
 }
 
 #[test]
@@ -76,4 +76,22 @@ fn what_an_untold_name_begins_and_ends_with() {
     let ends: Vec<(String, String)> = super::calls(&p).into_iter().map(|c| c.ends).collect();
     let s = |a: &str, b: &str| (a.to_string(), b.to_string());
     assert_eq!(ends, [s("Race_", ""), s("", "b"), s("", "")]);
+}
+
+/// A field's values (any struct's of the name, its elements' too), and what
+/// calls by it; `null` calls nothing.
+#[test]
+fn what_fields_are_given() {
+    let src = "struct Spell\n    string onEnd = null\n    string onLoop\n    string array on[4]\n    method end takes nothing returns nothing\n        call ExecuteFunc(this.onEnd)\n        call ExecuteFunc(onLoop)\n        call ExecuteFunc(this.on[1])\n        set onLoop = I2S(1)\n    endmethod\nendstruct\nfunction F takes Spell s returns nothing\n    set s.onEnd = \"Ended\"\n    set s.on[2] = \"Two\"\nendfunction\n";
+    let p = crate::parse_with(src, crate::lexer::Dialect::VJass).unwrap();
+    let c = calls(&p);
+    assert_eq!(c.iter().map(|c| c.global.as_deref()).collect::<Vec<_>>(), [Some(".onEnd"), Some(".onLoop"), Some(".on")]);
+    let a = assignments(&p);
+    let of = |n: &str| a.iter().filter(|(k, _)| k == n).map(|(_, v)| v.as_deref()).collect::<Vec<_>>();
+    assert_eq!(of(".onEnd"), [Some(""), Some("Ended")]);
+    assert_eq!(of(".onLoop"), [None]);
+    assert_eq!(of(".on"), [Some("Two")]);
+    let mut d = Vec::new();
+    check(&p, &mut d);
+    assert!(d.is_empty());
 }
