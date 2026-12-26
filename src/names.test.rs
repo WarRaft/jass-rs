@@ -473,6 +473,14 @@ fn variables_named_as_types() {
     assert_eq!(got, [(3, rule::HIDDEN_TYPE), (4, rule::SHADOWED_NAME), (5, rule::HIDDEN_TYPE), (6, rule::SHADOWED_NAME)], "{:?}", found(src, &[]));
 }
 
+/// A struct's field named as a type is no global of that name.
+#[test]
+fn a_field_named_as_a_type() {
+    let got = found_vjass("struct Burn\n    real timer\n    static integer unit = 0\nendstruct\nglobals\n    real timer\nendglobals\n");
+    let lines: Vec<(usize, &str)> = got.iter().filter(|d| d.1 == rule::HIDDEN_TYPE).map(|(l, r, _)| (*l, *r)).collect();
+    assert_eq!(lines, [(6, rule::HIDDEN_TYPE)], "{got:?}");
+}
+
 fn found_vjass(src: &str) -> Vec<(usize, &'static str, String)> {
     let common = env();
     let p = crate::Parser::parse_str_with(src, crate::Dialect::VJass).unwrap_or_else(|e| panic!("{}: {}", e.line, e.message));

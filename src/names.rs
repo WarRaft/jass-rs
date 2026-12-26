@@ -1108,7 +1108,7 @@ impl<'a> Checker<'a> {
                         .collect();
                     for m in all_members(members) {
                         match m {
-                            StructMember::Field(g) => self.global(g),
+                            StructMember::Field(g) => self.field(g),
                             StructMember::Method(MethodDecl { sig, body: Some(body), .. }) => {
                                 self.function(&FunctionDecl { sig: sig.clone(), body: body.clone() });
                             }
@@ -1198,6 +1198,18 @@ impl<'a> Checker<'a> {
             let d = Diagnostic::error(rule::HIDDEN_TYPE, format!("the global '{}' is named as a type, which the game doesn't allow: globals and types share their names", g.name), g.line);
             self.push(d, None);
         }
+        self.initial(g);
+    }
+
+    /// A struct's field: its name may be a type's (`real timer`), as a
+    /// build writes it its own (`s__Data_timer`).
+    fn field(&mut self, g: &GlobalDecl) {
+        self.type_name(&g.type_name, g.line);
+        self.initial(g);
+    }
+
+    /// The value a global or a field is given.
+    fn initial(&mut self, g: &GlobalDecl) {
         if let Some(e) = &g.initializer {
             let ty = self.expr(e);
             self.expect(ty, &g.type_name, || format!("the value of '{}'", g.name), g.line, Some(e.span));

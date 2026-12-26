@@ -81,3 +81,18 @@ fn nulls_in_loops_stay() {
     let p = program("function F takes nothing returns nothing\n    local unit u\n    local integer i = 0\n    loop\n        exitwhen i > 2\n        set u = CreateUnit(Player(0), 'hfoo', 0, 0, 0)\n        call KillUnit(u)\n        if i == 1 then\n            set u = null\n        endif\n        set u = null\n        set i = i + 1\n    endloop\nendfunction\n", Dialect::JassVm);
     assert!(super::redundant(&p).is_empty());
 }
+
+/// A local a condition found null holds nothing past it.
+#[test]
+fn a_condition_that_found_it_null() {
+    let each = |exit: &str| format!("function F takes group g returns nothing\n    local unit u\n    loop\n        set u = FirstOfGroup(g)\n        exitwhen {exit}\n        call GroupRemoveUnit(g, u)\n    endloop\nendfunction\n");
+    assert!(leaks(&each("u == null")).is_empty());
+    assert!(leaks(&each("null == u and true")).is_empty());
+    assert!(leaks(&each("not (u != null)")).is_empty());
+    // Out by the other half, it's held.
+    assert_eq!(leaks(&each("u == null or IsUnitType(u, UNIT_TYPE_HERO)")).len(), 1);
+    assert_eq!(leaks(&each("u != null")).len(), 1);
+    let branch = |cond: &str| format!("function F takes nothing returns nothing\n    local unit u = CreateUnit(Player(0), 'hfoo', 0, 0, 0)\n    if {cond} then\n        return\n    endif\n    call KillUnit(u)\n    set u = null\nendfunction\n");
+    assert!(leaks(&branch("u == null")).is_empty());
+    assert_eq!(leaks(&branch("u != null")).len(), 1);
+}

@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::{Expr, ExprKind, FunctionDecl, Stmt};
+use crate::ast::{BinOp, Expr, ExprKind, FunctionDecl, Stmt, UnaryOp};
 
 /// A local's state on a way through its function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +87,26 @@ impl Flow<'_> {
         }
     }
 
+    /// What `cond` being `truth` says of the locals: one it found null
+    /// holds nothing (`exitwhen u == null`, past it).
+    fn known(&self, s: &mut State, cond: &Expr, truth: bool) {
+        match &cond.kind {
+            ExprKind::Unary(UnaryOp::Not, x) => self.known(s, x, !truth),
+            ExprKind::Binary(a, op, b) if matches!((op, truth), (BinOp::And, true) | (BinOp::Or, false)) => {
+                self.known(s, a, truth);
+                self.known(s, b, truth);
+            }
+            ExprKind::Binary(a, op, b) if matches!((op, truth), (BinOp::Eq, true) | (BinOp::NotEq, false)) => {
+                if let (ExprKind::Var(v), ExprKind::Null) | (ExprKind::Null, ExprKind::Var(v)) = (&a.kind, &b.kind)
+                    && self.locals.contains_key(v)
+                {
+                    s.insert(v.clone(), Held::No);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The state after `body` (`None`: no way goes past it, a return).
     fn block(&mut self, body: &[Stmt], s: &mut State) -> Option<State> {
         for st in body {
@@ -101,8 +121,11 @@ impl Flow<'_> {
                 }
                 Stmt::If { branches, else_branch, .. } => {
                     let mut after: Option<State> = None;
-                    for (_, b) in branches {
+                    for (cond, b) in branches {
                         let mut here = s.clone();
+                        self.known(&mut here, cond, true);
+                        // The next branch: this one's condition false.
+                        self.known(s, cond, false);
                         if let Some(a) = self.block(b, &mut here) {
                             after = Some(after.map_or(a.clone(), |x| join(&x, &a)));
                         }
@@ -135,9 +158,12 @@ impl Flow<'_> {
                         *s = join(s, &o);
                     }
                 }
-                Stmt::ExitWhen { .. } => {
+                Stmt::ExitWhen { cond, .. } => {
+                    let mut out = s.clone();
+                    self.known(&mut out, cond, true);
+                    self.known(s, cond, false);
                     if let Some(e) = self.exits.last_mut() {
-                        e.push(s.clone());
+                        e.push(out);
                     }
                 }
                 Stmt::Debug { stmt, .. } => {

@@ -510,7 +510,8 @@ strict JASS reads them as pjass does, but for these, decided otherwise:
   effect`, which pjass lets be) the context tells them apart, but a
   beginner should see it: `shadowed-name`, a warning. A type named after
   a parameter or a local of its name hid it, or a global named as a
-  type, the game can't read: `hidden-type` too. A build renames every parameter and local named as a global, a
+  type, the game can't read: `hidden-type` too (a struct's field isn't
+  one: a build names it `s__<struct>_<field>`). A build renames every parameter and local named as a global, a
   function, a type or `alias` (`x__l`), as jass-vm lets any name be
   hidden and inlining mustn't have a local take a global's place.
 - **Parameters and locals of one name** are legal (`takes real B,
