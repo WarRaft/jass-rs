@@ -33,7 +33,7 @@ source with it).
 - **References:** pjass (`../pjass-master`), JassHelper manual
   (`../JassHelper-manual`), jassdoc (`../jassdoc-master`); the game itself
   for lexer and lint claims (wc3-run test maps: `literals.sh`,
-  `run-map.sh`). Lint config: [wc3-rs README](../wc3-rs/README.md#lint).
+  `run-map.sh`). Lint config: [wc3-rs README](../wc3-rs/docs/lint.md).
 
 ## Rules
 
@@ -392,7 +392,7 @@ function or `S.m`): `TopLevel::Hook`.
 `Dialect` is chosen by the language sections of `wc3.bni` and a file's
 header (`[jass] strict`, `[vjass] enable`, `// @vjass.enable=0`); cJass's
 features (planned) are switches over any dialect: see the
-[`wc3-rs` README](../wc3-rs/README.md#languages).
+[`wc3-rs` README](../wc3-rs/docs/languages.md).
 
 Two tasks need two readings. A map that's built must run, so what the
 game would reject has to be found in it; and the sources a map is built
@@ -402,7 +402,7 @@ build makes the map's `war3map.j`, and that `war3map.j` goes through
 strict JASS, to catch **the build's own mistakes**.
 
 Every lint rule has its own name (`implicit-keyword`, ...; see the
-[`wc3-rs` README](../wc3-rs/README.md#lint)). The rules that make the
+[`wc3-rs` README](../wc3-rs/docs/lint.md)). The rules that make the
 reading the game's form the group **`strict`**: each finds what this
 toolchain reads and the game doesn't.
 
@@ -496,7 +496,7 @@ boolean), and lint counts it as reading its target.
 
 The community checks scripts with pjass (`../pjass-master`); its checks
 are lint rules here, each with its name (the [`wc3-rs`
-README](../wc3-rs/README.md#lint) has them all). What breaks the game's
+README](../wc3-rs/docs/lint.md) has them all). What breaks the game's
 compiling or running the script is the group `strict`'s; what's likely a
 mistake or a patch's limit, pjass's flags, the group `warnings`', each
 set on its own and never forced. `tests/pjass.rs` reads pjass's own
@@ -580,7 +580,7 @@ declarations alone, which JassHelper gathers.
 
 Every lint diagnostic names its rule. The rule ids, which rules are on
 by default (`infinite-loop` isn't) and how a project switches them
-(`[lint]` in `wc3.bni`) are in the [`wc3-rs` README](../wc3-rs/README.md#lint).
+(`[lint]` in `wc3.bni`) are in the [`wc3-rs` README](../wc3-rs/docs/lint.md).
 
 **Names** (`names`): `Declarations::of` is what a program declares
 (functions and natives with their signatures, globals, types);
@@ -740,7 +740,7 @@ Not built yet; the modules are shaped for them (see the
 
 A file's dialect comes from its **settings**: its project's language
 sections in `wc3.bni`, its header's `@section.key=value` over them
-(`parser_rs::settings`; the [`wc3-rs` README](../wc3-rs/README.md#languages)),
+(`parser_rs::settings`; the [`wc3-rs` README](../wc3-rs/docs/languages.md)),
 so a project can mix plain JASS, vJASS and strict JASS:
 
 | settings                       | dialect                                                         |
@@ -896,7 +896,7 @@ zinc`) aren't touched.
 `fix::fix(src, dialect, on)`: the file with every fix `on` lets through
 made, and how many places each changed. Each fix is named (`FIXES`, the
 keys of `wc3.bni`'s `[fix]`, all on by default: see the
-[`wc3-rs` README](../wc3-rs/README.md#fixes)).
+[`wc3-rs` README](../wc3-rs/docs/lint.md#fixes)).
 
 `fix::actions(src, dialect, on, from, to)`: the editor's light bulb, the
 fixes that change lines `from..=to`, one action a fix (its title
